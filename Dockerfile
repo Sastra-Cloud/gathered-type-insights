@@ -1,4 +1,4 @@
-FROM node:24-alpine AS base
+FROM node:25-alpine AS base
 RUN corepack enable
 
 FROM base AS deps
@@ -14,7 +14,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ARG INSIGHTS_UI_LOCALE=en
 RUN INSIGHTS_UI_LOCALE="$INSIGHTS_UI_LOCALE" pnpm build
 
-FROM node:24-alpine AS run
+FROM node:25-alpine AS run
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 RUN addgroup -S app && adduser -S app -G app
