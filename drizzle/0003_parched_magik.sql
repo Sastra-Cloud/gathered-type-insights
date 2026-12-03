@@ -1,0 +1,1 @@
+ALTER TABLE "sign_in_failures" ADD COLUMN "updated_at" timestamp with time zone DEFAULT now() NOT NULL;

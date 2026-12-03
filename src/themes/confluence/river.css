@@ -1,0 +1,303 @@
+.confluence-world {
+  --paper: #f5f1e5;
+  --ink: #1e352f;
+  --confluence-muted: #486057;
+  --line: #c5cec0;
+  --accent: #225d4e;
+  --up: #206344;
+  --down: #902f30;
+  --inset: #e9eee1;
+  background: var(--paper);
+  color: var(--ink);
+  min-height: 100dvh;
+  font-size: 14px;
+}
+.dark .confluence-world {
+  --paper: #091a1c;
+  --ink: #e5f1e9;
+  --confluence-muted: #a1b9b1;
+  --line: #2b4544;
+  --accent: #a1e4ce;
+  --up: #9de5b8;
+  --down: #ffaaa4;
+  --inset: #102727;
+}
+.confluence-world :where(a, button, summary, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.confluence-world :where(a,button,summary) { -webkit-tap-highlight-color: transparent; }
+.confluence-world i { display: inline-block; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--hue); }
+.confluence-world [style*="--day"] { --hue: var(--day); }
+.dark .confluence-world [style*="--day"] { --hue: var(--night); }
+@keyframes confluence-settle { from { opacity: .6; translate: 0 3px; } }
+.confluence-world {
+  .confluence-header {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 12px clamp(22px, 4vw, 66px);
+    border-bottom: 1px solid var(--line);
+  }
+  .confluence-brand { display: flex; align-items: center; gap: 7px; min-height: 40px; font-size: 17px; font-weight: 750; white-space: nowrap; }
+  .confluence-brand svg { color: var(--accent); }
+  .confluence-brand span { font-weight: 450; color: var(--confluence-muted); }
+  .confluence-desktopNav, .confluence-actions { display: flex; align-items: center; gap: 3px; }
+  .confluence-header nav a { min-height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 10px; white-space: nowrap; color: var(--confluence-muted); }
+  .confluence-header nav a[aria-current], .confluence-header nav a:hover, .confluence-actions button:hover { color: var(--ink); background: var(--inset); border-radius: 5px; }
+  .confluence-actions button { color: var(--confluence-muted); }
+  .confluence-menu { display: none; }
+  .confluence-main { max-width: 1560px; margin: auto; padding: 39px clamp(22px, 4vw, 66px) 44px; }
+  .confluence-heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 25px; }
+  .confluence-period { color: var(--confluence-muted); display: flex; align-items: center; flex-wrap: wrap; gap: 8px 15px; font-size: 13px; }
+  .confluence-period span { border-inline-start: 1px solid var(--line); padding-inline-start: 15px; }
+  :is(.confluence-heading, .filter-content) h1 { font-size: clamp(37px, 4.2vw, 61px); letter-spacing: -.065em; line-height: 1.05; margin-top: 8px; font-weight: 650; }
+  .confluence-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 25%); border-block: 1px solid var(--line); }
+  .confluence-water { min-width: 0; }
+  .confluence-chartTitle { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; font-size: 13px; color: var(--confluence-muted); }
+  .confluence-chartTitle span:first-child { font-weight: 650; color: var(--ink); }
+  .confluence-plot { position: relative; height: 262px; --vertical: 0; }
+  .confluence-plot:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .confluence-river { position: absolute; inset: 0; width: 100%; height: calc(100% - 27px); overflow: visible; }
+  .confluence-current {
+    fill: var(--hue);
+    stroke: var(--paper);
+    stroke-width: 1.25px;
+    vector-effect: non-scaling-stroke;
+    transition: opacity 145ms ease, filter 145ms ease;
+  }
+  .confluence-current[data-muted="true"] { opacity: .35; }
+  .confluence-current[data-active="true"] { filter: brightness(1.16); }
+  .confluence-marker { stroke: var(--ink); stroke-width: 1px; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .confluence-hitArea { position: absolute; top: 0; height: 40px; width: 87.5%; pointer-events: none; }
+  .confluence-hitArea input { width: 100%; height: 40px; opacity: 0; }
+  .confluence-ticks { position: absolute; inset: auto 12.5% 4px 0; display: flex; justify-content: space-between; gap: 5px; font-size: 12px; color: var(--confluence-muted); pointer-events: none; }
+  .confluence-ticks span:nth-child(2):nth-last-child(2) { position: absolute; left: 50%; transform: translateX(-50%); }
+  .confluence-ticks span { animation: confluence-settle 240ms cubic-bezier(.23,1,.32,1) both; }
+  .confluence-readout { min-height: 54px; padding-block: 8px; display: flex; align-content: center; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--confluence-muted); }
+  .confluence-readout :is(span,strong) { display: inline-flex; align-items: center; gap: 5px; }
+  .confluence-readout :is(b,strong) { color: var(--ink); }
+  .confluence-outlet { align-self: center; padding: 0 0 24px clamp(15px, 2vw, 32px); }
+  .confluence-totalLabel { font-size: 16px; font-weight: 650; }
+  .confluence-total { font-size: clamp(44px, 4.75vw, 75px); line-height: 1.12; font-weight: 650; letter-spacing: -.07em; }
+  .confluence-comparison, .confluence-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; color: var(--confluence-muted); font-size: 12px; }
+  .confluence-change { color: var(--confluence-muted); font-size: 12px; font-weight: 650; }
+  .confluence-change[data-direction="up"] { color: var(--up); }
+  .confluence-change[data-direction="down"] { color: var(--down); }
+  .confluence-outlet p { max-width: 28ch; color: var(--confluence-muted); margin-top: 12px; }
+  .confluence-ledger { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin-bottom: 24px; }
+  .confluence-ledger a { padding-block: 14px; padding-inline: 0 12px; border-bottom: 1px solid var(--line); }
+  .confluence-ledger a + a { border-inline-start: 1px solid var(--line); padding-inline-start: 18px; }
+  .confluence-ledger a:hover, .confluence-side a:hover { background: var(--inset); }
+  .confluence-channel { display: flex; align-items: center; gap: 8px; font-weight: 650; min-width: 0; }
+  .confluence-channel svg { color: var(--confluence-muted); flex-shrink: 0; }
+  .confluence-metric { display: block; font-size: 25px; font-weight: 650; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+  .confluence-metric small { font-size: 12px; letter-spacing: 0; font-weight: 450; color: var(--confluence-muted); }
+  .confluence-side { display: grid; grid-template-columns: minmax(125px, .52fr) repeat(2,minmax(0,1fr)); align-items: center; border-block: 1px solid var(--line); }
+  .confluence-side h2, .confluence-banks h2 { font-weight: 650; letter-spacing: -.025em; font-size: 21px; }
+  .confluence-side a { min-width: 0; padding: 11px 15px; border-inline-start: 1px solid var(--line); display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .confluence-spark { width: min(32%, 128px); flex-shrink: 0; overflow: visible; }
+  .confluence-spark polyline { stroke: var(--hue); stroke-width: 2; vector-effect: non-scaling-stroke; fill: none; }
+  .confluence-banks { margin-block: 28px; }
+  .confluence-bankGrid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px 26px; margin-top: 12px; }
+  .confluence-bankGrid section { min-width: 0; border-top: 2px solid var(--hue); }
+  .confluence-bankGrid a { min-height: 40px; }
+  .confluence-bankGrid li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .confluence-bankGrid li span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .confluence-bankGrid li span:last-child { text-align: end; color: var(--confluence-muted); font-size: 12px; }
+  .confluence-bankGrid li b { color: var(--ink); white-space: nowrap; }
+  @media (max-width: 1320px) {
+    .confluence-desktopNav { display: none; }
+    .confluence-menu { display: block; }
+    .confluence-menu summary { cursor: pointer; display: grid; list-style: none; place-items: center; width: 42px; min-height: 42px; }
+    .confluence-menu summary::-webkit-details-marker { display: none; }
+    .confluence-menu nav { position: absolute; top: 100%; inset-inline-end: 22px; background: var(--paper); border: 1px solid var(--line); padding: 7px; width: 180px; box-shadow: 0 12px 35px #0002; }
+  }
+  @media (max-width: 680px) {
+    .confluence-main { padding-top: 25px; }
+    .confluence-heading { display: block; margin-bottom: 14px; }
+    .confluence-hero { display: block; }
+    .confluence-chartTitle { margin-bottom: 2px; font-size: 12px; }
+    .confluence-plot { --vertical: 1; height: 260px; container-type: size; }
+    .confluence-river { inset: 50% auto auto 50%; width: 100cqh; height: calc(100cqw - 108px); transform: translate(-50%, -50%) rotate(90deg); }
+    .confluence-ticks { top: 0; right: 0; bottom: 12.5%; left: auto; flex-direction: column; align-items: end; width: 78px; }
+    .confluence-ticks span { text-align: end; max-width: 72px; }
+    .confluence-ticks span:nth-child(2):nth-last-child(2) { top: 50%; left: auto; transform: translateY(-50%); }
+    .confluence-hitArea { inset: 0 auto auto 0; width: 40px; height: 87.5%; pointer-events: auto; }
+    .confluence-hitArea input { opacity: 1; width: 40px; height: 100%; writing-mode: vertical-lr; direction: ltr; accent-color: var(--accent); cursor: pointer; }
+    .confluence-readout { min-height: 50px; }
+    .confluence-outlet { text-align: center; padding: 5px 0 19px; }
+    .confluence-outlet .confluence-comparison { justify-content: center; }
+    .confluence-outlet p { margin-inline: auto; }
+    .confluence-ledger, .confluence-bankGrid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .confluence-ledger a:nth-child(odd) { border-inline-start: none; padding-inline-start: 0; }
+    .confluence-side { grid-template-columns: minmax(0,1fr); }
+    .confluence-side h2 { padding-block: 9px; }
+    .confluence-side a { border-inline-start: none; border-top: 1px solid var(--line); padding-inline: 0; }
+    .confluence-bankGrid { grid-template-columns: minmax(0,1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .confluence-ticks span { animation: none; }
+  }
+}
+
+.confluence-world {
+  --confluence-search: #6250d6;
+  --hue: var(--accent);
+  --foreground: var(--ink);
+  --background: var(--paper);
+  --muted: var(--inset);
+  --muted-foreground: var(--confluence-muted);
+  --ink-2: var(--confluence-muted);
+  --border: var(--line);
+  --grid: var(--line);
+  --surface: var(--paper);
+  --card: var(--paper);
+  --popover: var(--paper);
+  --popover-foreground: var(--ink);
+  --good: var(--up);
+  --bad: var(--down);
+}
+.dark .confluence-world { --confluence-search: #9085e9; }
+.confluence-world[data-section="websites"] { --hue: var(--chart-1); }
+.confluence-world[data-section="search"] { --hue: var(--confluence-search); }
+.confluence-world[data-section="youtube"] { --hue: var(--chart-2); }
+.confluence-world[data-section="facebook"] { --hue: var(--chart-3); }
+.confluence-world[data-section="app"] { --hue: var(--chart-4); }
+.confluence-world[data-section="shop"] { --hue: var(--chart-5); }
+
+.confluence-world {
+  .confluence-user, .confluence-menuUser { color: var(--confluence-muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .confluence-user { max-width: 135px; }
+  .confluence-menuUser { display: block; padding: 8px 10px 4px; border-top: 1px solid var(--line); }
+  .confluence-heading h1 i { margin-inline-end: 13px; vertical-align: middle; width: 11px; height: 11px; }
+  .confluence-collected { margin-top: 9px; color: var(--confluence-muted); font-size: 12px; }
+  .confluence-filters [data-slot="segmented-control"] { max-width: 100%; }
+  .confluence-filters [data-slot="segmented-control-item"] { padding-inline: clamp(6px, 1vw, 12px); }
+  .confluence-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  :where(.confluence-filters, .confluence-bank) :is(button, input, select, [role="combobox"]) { min-height: 40px; }
+  :where(.confluence-filters, .confluence-bank) :where(input, select) { max-width: 100%; }
+  :where(.confluence-bank, .confluence-stats) { min-width: 0; }
+
+  .confluence-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-block: 1px solid var(--line);
+  }
+  .confluence-stats > div { min-width: 0; padding: 14px 14px 14px 0; overflow-wrap: anywhere; }
+  .confluence-stats > div:nth-child(n + 5) { border-top: 1px solid var(--line); }
+  .confluence-stats dt { color: var(--confluence-muted); }
+  .confluence-statValue {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: clamp(26px, 3vw, 43px);
+    font-weight: 650;
+    line-height: 1.15;
+    letter-spacing: -.055em;
+    margin: 5px 0 8px;
+  }
+  .confluence-statSpark { width: min(32%, 78px); }
+  .confluence-statSpark circle { fill: var(--hue); }
+
+  .confluence-bank { border-top: 1px solid var(--line); padding-block: 14px 18px; }
+  .confluence-bank h2, .confluence-empty h2 { font-weight: 650; letter-spacing: -.025em; font-size: 21px; }
+  .confluence-bankTitle { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 13px; }
+  .confluence-bankTitle > div { min-width: 0; overflow-wrap: anywhere; }
+  .confluence-bankTitle p, .confluence-empty p { color: var(--confluence-muted); }
+  .confluence-trend { border-top: 0; }
+  .confluence-trendTabs { display: flex; border-bottom: 1px solid var(--line); }
+  .confluence-trendTab { padding-inline: 14px; color: var(--confluence-muted); cursor: pointer; text-transform: capitalize; border-bottom: 2px solid transparent; }
+  .confluence-trendTab[data-selected] { color: var(--ink); border-bottom-color: var(--accent); }
+  .confluence-trend ul { margin-bottom: 8px; }
+  .confluence-tooltip { background: var(--paper); border: 1px solid var(--line); padding: 8px 12px; font-size: 12px; }
+  .confluence-ranking ol { display: grid; gap: 2px; }
+  .confluence-ranking li {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 40px;
+    padding-inline: 9px;
+    border-bottom: 1px solid var(--line);
+  }
+  .confluence-ranking li b { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .confluence-rankFlow {
+    position: absolute;
+    inset: 5px 0;
+    z-index: -1;
+    transform-origin: left;
+    background: color-mix(in srgb, var(--hue) 24%, transparent);
+    border-radius: 3px 48% 48% 3px / 3px 70% 30% 3px;
+    transition: scale 260ms cubic-bezier(.77,0,.175,1);
+  }
+  .confluence-ranking li a { display: inline-flex; align-items: center; gap: 5px; min-width: 0; min-height: 40px; }
+  .confluence-ranking li a svg { color: var(--confluence-muted); flex-shrink: 0; }
+  .confluence-ranking li a span, .confluence-rankLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .confluence-empty { display: grid; justify-items: start; gap: 8px; padding-block: 32px; }
+  .confluence-empty p { max-width: 60ch; }
+  .confluence-empty a { display: flex; align-items: center; gap: 6px; min-height: 40px; text-decoration: underline; text-underline-offset: 3px; }
+  .confluence-loading > span, .confluence-loading :is(.confluence-stats, .confluence-bank) span { display: block; height: 12px; width: min(65%, 170px); margin-bottom: 12px; background: var(--inset); }
+  .confluence-loading > span { height: 44px; margin-bottom: 24px; }
+  .confluence-loading .confluence-bank span { margin-block: 26px; width: min(90%, 520px); }
+
+  @media (max-width: 1320px) {
+    .confluence-user { display: none; }
+  }
+  @media (max-width: 900px) {
+    .confluence-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .confluence-stats > div:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  }
+  @media (max-width: 680px) {
+    .confluence-filters { margin-top: 12px; }
+    .confluence-statValue { font-size: 30px; }
+    .confluence-header { padding-inline: 14px; gap: 4px; }
+    .confluence-brand { font-size: 15px; gap: 4px; }
+    .confluence-main { overflow-wrap: anywhere; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .confluence-rankFlow, .confluence-current { transition: none; }
+  }
+}
+
+.confluence-world .confluence-trend .recharts-wrapper:has(:focus-visible),
+.confluence-world .confluence-trend .recharts-wrapper:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.confluence-world[data-section="account"] .confluence-bank .overflow-x-auto {
+  position: relative;
+}
+.confluence-world .confluence-bank button[role="radio"] { min-height: 0; }
+
+@media (max-width: 680px) {
+  .confluence-world .confluence-statValue { margin-block: 3px 4px; }
+  .confluence-world .confluence-stats > div { padding-block: 9px; }
+  .confluence-world .confluence-meta { gap: 2px 6px; }
+  .confluence-world .confluence-trend .confluence-bankTitle > div { flex-basis: 100%; }
+  .confluence-world .confluence-trend .confluence-plotFrame { height: 230px; }
+}
+
+/* Period bar: underlined tabs, like this theme's range control. */
+.confluence-world [data-slot="period-bar"] { gap: 0; padding: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
+.confluence-world [data-slot="period-bar"] > button { min-height: 42px; padding: 0 14px; border-radius: 0; border-bottom: 2px solid transparent; color: var(--confluence-muted); }
+.confluence-world [data-slot="period-bar"] > button:hover { background: var(--inset); color: var(--ink); }
+.confluence-world [data-slot="period-bar"] > button:is([aria-pressed="true"], [data-selected]) { background: none; color: var(--ink); border-bottom-color: var(--accent); font-weight: 500; }
+.confluence-world [data-slot="site-select"] { border-color: var(--line); background: var(--paper); }
+@media (max-width: 39.99rem) { .confluence-world [data-slot="period-bar"] { margin-top: 12px; } .confluence-world [data-slot="period-bar"] > button { flex: 1 1 auto; padding-inline: 3px; font-size: 12px; } }
+
+/* Overview: freshness, channels with missing data, and the key figures. */
+.confluence-world .confluence-period .confluence-fresh { border-inline-start: 1px solid var(--line); padding-inline-start: 15px; }
+.confluence-world .confluence-fresh[data-state="stale"] { color: #b7791f; }
+.confluence-world .confluence-noData { color: var(--confluence-muted); }
+.confluence-world .confluence-coverage { display: block; color: var(--confluence-muted); font-size: 12px; }
+.confluence-world .confluence-coverage:is([data-coverage="none"], [data-coverage="partial"]) { color: #b7791f; }
+.confluence-world .confluence-keys { margin-top: 34px; }
+.confluence-world .confluence-keys > h2 { margin-bottom: 12px; }
+
+.confluence-world:dir(rtl) .confluence-rankFlow { transform-origin: right; }

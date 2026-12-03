@@ -1,0 +1,8 @@
+ignoredBuiltDependencies:
+  - sharp
+  - unrs-resolver
+
+minimumReleaseAge: 4320
+
+overrides:
+  "@esbuild-kit/core-utils>esbuild": 0.25.12

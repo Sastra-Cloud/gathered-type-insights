@@ -1,0 +1,364 @@
+@layer ui-sdk;
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@ui-sdk/core/web.css" layer(components);
+
+@font-face {
+  font-family: Geist;
+  src: url("/fonts/geist.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans), var(--font-khmer), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono);
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-surface: var(--surface);
+  --color-grid: var(--grid);
+  --color-ink-2: var(--ink-2);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Warm neutral chrome and a validated four-hue chart palette: websites, YouTube, Facebook, app, in that fixed order. */
+:root {
+  --font-geist-sans: Geist;
+  --font-khmer: "Noto Sans Khmer", "Khmer Sangam MN";
+  --font-geist-mono: ui-monospace, monospace;
+  color-scheme: light;
+  --background: #f9f9f7;
+  --elevation-panel: 0 1px 2px rgb(34 29 20 / 8%), 0 4px 14px rgb(34 29 20 / 5%);
+  --elevation-raised: 0 2px 4px rgb(34 29 20 / 9%), 0 9px 25px rgb(34 29 20 / 8%);
+  --foreground: #0b0b0b;
+  --surface: #fcfcfb;
+  --ink-2: #52514e;
+  --grid: #e1e0d9;
+  --card: #fcfcfb;
+  --card-foreground: #0b0b0b;
+  --popover: #ffffff;
+  --popover-foreground: #0b0b0b;
+  --primary: #0b0b0b;
+  --primary-foreground: #fcfcfb;
+  --secondary: #f0efec;
+  --secondary-foreground: #0b0b0b;
+  --muted: #f0efec;
+  --muted-foreground: #6b6964;
+  --accent: #f0efec;
+  --accent-foreground: #0b0b0b;
+  --destructive: #d03b3b;
+  --border: rgb(11 11 11 / 10%);
+  --input: rgb(11 11 11 / 22%);
+  --ring: #2a78d6;
+  --chart-1: #2a78d6;
+  --chart-2: #eb6834;
+  --chart-3: #1baf7a;
+  --chart-4: #eda100;
+  --chart-5: #e87ba4;
+  --good: #006300;
+  --bad: #b42323;
+  --warn: #8a5a00;
+  --radius: 0.625rem;
+  --sidebar: #f4f4f1;
+  --sidebar-foreground: #0b0b0b;
+  --sidebar-primary: #0b0b0b;
+  --sidebar-primary-foreground: #fcfcfb;
+  --sidebar-accent: #e8e7e2;
+  --sidebar-accent-foreground: #0b0b0b;
+  --sidebar-border: rgb(11 11 11 / 10%);
+  --sidebar-ring: #2a78d6;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0d0d0d;
+  --elevation-panel: 0 0 0 1px rgb(255 255 255 / 9%), inset 0 1px rgb(255 255 255 / 5%);
+  --elevation-raised: 0 0 0 1px rgb(255 255 255 / 12%), inset 0 1px rgb(255 255 255 / 8%), 0 9px 25px rgb(0 0 0 / 25%);
+  --foreground: #f0efec;
+  --surface: #1a1a19;
+  --ink-2: #c3c2b7;
+  --grid: #2c2c2a;
+  --card: #1a1a19;
+  --card-foreground: #f0efec;
+  --popover: #222221;
+  --popover-foreground: #f0efec;
+  --primary: #f0efec;
+  --primary-foreground: #0d0d0d;
+  --secondary: #262625;
+  --secondary-foreground: #f0efec;
+  --muted: #262625;
+  --muted-foreground: #a3a199;
+  --accent: #262625;
+  --accent-foreground: #f0efec;
+  --destructive: #e66767;
+  --border: rgb(255 255 255 / 10%);
+  --input: rgb(255 255 255 / 24%);
+  --ring: #3987e5;
+  --chart-1: #3987e5;
+  --chart-2: #d95926;
+  --chart-3: #199e70;
+  --chart-4: #c98500;
+  --chart-5: #d55181;
+  --good: #3fbf3f;
+  --bad: #ef7a7a;
+  --warn: #e0a422;
+  --sidebar: #141413;
+  --sidebar-foreground: #f0efec;
+  --sidebar-primary: #f0efec;
+  --sidebar-primary-foreground: #0d0d0d;
+  --sidebar-accent: #262625;
+  --sidebar-accent-foreground: #f0efec;
+  --sidebar-border: rgb(255 255 255 / 10%);
+  --sidebar-ring: #3987e5;
+}
+
+/* UI SDK's default look, driven by the same tokens as the shadcn components. */
+:root {
+  --ui-background: var(--popover);
+  --ui-foreground: var(--foreground);
+  --ui-muted: var(--muted);
+  --ui-muted-foreground: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-input: var(--input);
+  --ui-primary: var(--primary);
+  --ui-primary-foreground: var(--primary-foreground);
+  --ui-destructive: var(--destructive);
+  --ui-ring: var(--ring);
+  --ui-ring-border: var(--ring);
+  --ui-radius: 0.5rem;
+  --ui-font-size: 0.8125rem;
+  --ui-font-sans: var(--font-sans);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+@layer components {
+  /* The range and view switches: a quiet track with a raised chip on the choice. */
+  [data-slot="segmented-control"] {
+    @apply bg-muted rounded-lg border-0 p-0.5;
+  }
+  [data-slot="segmented-control-item"] {
+    @apply text-muted-foreground h-7 rounded-md border-0 bg-transparent px-2.5 text-[0.8125rem] font-medium whitespace-nowrap;
+  }
+  [data-slot="segmented-control-item"][data-checked] {
+    @apply text-foreground;
+  }
+  [data-slot="segmented-control-indicator"] {
+    @apply bg-surface rounded-md shadow-sm ring-1 ring-black/5 dark:ring-white/10;
+  }
+}
+
+@layer components {
+  /* UI SDK's default look underlines every link; here links are styled where they are used. */
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+@layer utilities {
+  .elevation-panel { box-shadow: var(--elevation-panel); }
+  .elevation-raised { box-shadow: var(--elevation-raised); }
+  .filter-header {
+    background: color-mix(in srgb, var(--background) 88%, transparent);
+    backdrop-filter: blur(12px);
+  }
+}
+
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+::selection { color: var(--foreground); background: color-mix(in srgb, var(--ring) 28%, var(--background)); }
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+:where(a) { text-underline-offset: 0.22em; }
+:where(.overflow-auto, .overflow-x-auto) {
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 55%, transparent) transparent;
+  scrollbar-width: thin;
+}
+button:not(:disabled) { transition: scale 160ms ease-out, background-color 160ms ease-out, color 160ms ease-out; }
+button:not(:disabled):active { scale: 0.96; }
+button:disabled { cursor: not-allowed; }
+/* The segments share a row, so each segment’s width affects its neighbors. */
+.share-segment { transition: width 240ms ease-out; }
+.rank-bar { transition: scale 240ms ease-out; }
+.filter-content { transition: opacity 180ms ease-out; }
+.filter-content[data-pending] { opacity: 0.6; }
+.chart-tooltip { animation: content-fade 160ms ease-out; }
+.trend-panels > [data-slot="tabs-panel"] {
+  grid-area: 1 / 1;
+  min-width: 0;
+  transition: opacity 160ms ease-out;
+}
+.trend-panels > [data-slot="tabs-panel"]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+.trend-panels > [data-ending-style] { pointer-events: none; }
+@keyframes content-fade { from { opacity: 0; } }
+::view-transition { pointer-events: none; }
+::view-transition-group(root), ::view-transition-new(root) { animation: none; }
+::view-transition-old(root) { display: none; }
+::view-transition-group(.dashboard-page) { animation: none; }
+::view-transition-old(.dashboard-page) { animation: content-fade 160ms ease-out reverse both; }
+::view-transition-new(.dashboard-page) { animation: content-fade 180ms ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled):active { scale: none; }
+  .share-segment, .rank-bar, [data-slot="segmented-control-indicator"] { transition: none; }
+  .animate-pulse { animation: none; }
+}
+
+.nav-highlight { transition: transform 190ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.theme-icon { transition: opacity 170ms ease-out, scale 170ms ease-out, filter 170ms ease-out; }
+.theme-sun, .dark .theme-moon { opacity: 0; scale: 0.8; filter: blur(2px); }
+.dark .theme-sun { opacity: 1; scale: 1; filter: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-highlight { transition: none; }
+  .theme-icon, .theme-sun, .dark .theme-moon { transition: opacity 170ms ease-out; scale: 1; filter: none; }
+}
+
+/*
+ * Period bar (src/components/period-bar.tsx). One joined control: four rolling windows and a
+ * "More" segment. These are base styles under :where(), so each theme's own range-control rules
+ * (selected look, borders, sizes) win without fighting specificity.
+ */
+:where(.period-bar) {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  transition: opacity 160ms ease-out;
+}
+:where(.period-bar)[data-pending] { opacity: 0.7; }
+:where(.period-bar) > :where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+:where(.period-bar) > :where(button):hover { color: var(--foreground); background: var(--muted); }
+:where(.period-bar) > :where(button):is([aria-pressed="true"], [data-selected]) {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  font-weight: 500;
+}
+:where(.period-bar) > :where(button):focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+:where(.period-bar) :where([data-slot="period-more"]) > span { overflow: hidden; text-overflow: ellipsis; }
+.period-bar-chevron { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.7; transition: rotate 160ms ease-out; }
+[data-slot="period-more"][aria-expanded="true"] .period-bar-chevron { rotate: 180deg; }
+
+:where(.site-select) { min-width: 11rem; min-height: 40px; }
+
+.period-menu { padding: 6px; }
+.period-menu:not([data-picking]) { width: 17.5rem; }
+.period-menu[data-picking] { width: max-content; max-width: calc(100vw - 24px); }
+.period-menu-list { display: flex; flex-direction: column; gap: 1px; }
+.period-menu-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: "label check" "hint check";
+  align-items: center;
+  column-gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.period-menu-item:hover, .period-menu-item:focus-visible { background: var(--muted); outline: none; }
+.period-menu-label { grid-area: label; font-size: 13px; color: var(--foreground); }
+.period-menu-hint { grid-area: hint; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.period-menu-check { grid-area: check; width: 16px; height: 16px; color: var(--foreground); }
+.period-menu-item[aria-pressed="false"] .period-menu-check:is(.lucide-check) { visibility: hidden; }
+.period-menu-item[aria-pressed="true"] .period-menu-label { font-weight: 600; }
+.period-menu-separator { height: 1px; margin: 4px 6px; background: var(--border); }
+.period-calendar { display: flex; flex-direction: column; gap: 10px; padding: 4px; border: 0; box-shadow: none; background: none; }
+.period-calendar-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.period-calendar-steps { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 500; }
+.period-calendar-steps button, .period-menu-back {
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  min-width: 32px; min-height: 32px; padding: 0 6px; border-radius: 6px;
+  color: var(--muted-foreground); font-size: 13px; cursor: pointer;
+}
+.period-calendar-steps button:hover, .period-menu-back:hover { background: var(--muted); color: var(--foreground); }
+.period-calendar-steps svg, .period-menu-back svg { width: 16px; height: 16px; }
+.period-calendar-months { display: flex; gap: 24px; }
+.period-menu-note { max-width: 34rem; margin: 0; font-size: 12px; color: var(--muted-foreground); }
+
+@media (max-width: 39.99rem) {
+  :where(.period-bar) { display: flex; width: 100%; }
+  :where(.period-bar) > :where(button) { flex: 1 1 auto; min-width: 0; padding-inline: 3px; font-size: 12px; }
+  :where(.site-select) { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(.period-bar), :where(.period-bar) > :where(button), .period-bar-chevron { transition: none; }
+}

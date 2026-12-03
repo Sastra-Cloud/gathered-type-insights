@@ -1,0 +1,92 @@
+# Production stack for Coolify (Docker Compose build pack) or any Docker host.
+# Coolify lists every ${VARIABLE} below in the service's Environment Variables screen.
+services:
+  app:
+    build:
+      context: .
+      args:
+        INSIGHTS_UI_LOCALE: ${INSIGHTS_UI_LOCALE:-en}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://insights:${POSTGRES_PASSWORD:?set a database password}@postgres:5432/insights
+      AUTH_SECRET: ${AUTH_SECRET:?set a random string of 32+ characters}
+      APP_URL: ${APP_URL:?set the public HTTPS URL}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-}
+      ADMIN_RESET: ${ADMIN_RESET:-false}
+      AUTH_IP_HEADER: ${AUTH_IP_HEADER:-x-real-ip}
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
+      MIGRATIONS_DIR: ${MIGRATIONS_DIR:-/app/drizzle}
+      GA4_ENABLED: ${GA4_ENABLED:-}
+      SEARCH_CONSOLE_ENABLED: ${SEARCH_CONSOLE_ENABLED:-}
+      COLLECT_TOKEN: ${COLLECT_TOKEN:-}
+      COLLECT_SCHEDULE: ${COLLECT_SCHEDULE:-off}
+      COLLECT_HOUR_UTC: ${COLLECT_HOUR_UTC:-3}
+      COLLECT_LOOKBACK_DAYS: ${COLLECT_LOOKBACK_DAYS:-10}
+      COLLECT_BACKFILL_DAYS: ${COLLECT_BACKFILL_DAYS:-400}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:-}
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      YOUTUBE_CHANNEL_IDS: ${YOUTUBE_CHANNEL_IDS:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
+      META_PAGE_TOKENS: ${META_PAGE_TOKENS:-}
+      META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v25.0}
+      META_PAGE_METRICS: ${META_PAGE_METRICS:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_ZONE_IDS: ${CLOUDFLARE_ZONE_IDS:-}
+      READER_APP_API_URL: ${READER_APP_API_URL:-}
+      READER_APP_INSIGHTS_TOKEN: ${READER_APP_INSIGHTS_TOKEN:-}
+      READER_APP_EDGE_TOKEN: ${READER_APP_EDGE_TOKEN:-}
+      INSIGHTS_ORGANIZATION: ${INSIGHTS_ORGANIZATION:-}
+      INSIGHTS_NAME: ${INSIGHTS_NAME:-}
+      INSIGHTS_INITIALS: ${INSIGHTS_INITIALS:-}
+      INSIGHTS_APP_NAME: ${INSIGHTS_APP_NAME:-}
+      INSIGHTS_SHOP_NAME: ${INSIGHTS_SHOP_NAME:-}
+      INSIGHTS_EBOOK_SOURCE_NAME: ${INSIGHTS_EBOOK_SOURCE_NAME:-}
+      INSIGHTS_COMPANION_NAME: ${INSIGHTS_COMPANION_NAME:-}
+      INSIGHTS_WEBSITE: ${INSIGHTS_WEBSITE:-}
+      INSIGHTS_LOGO_PATH: ${INSIGHTS_LOGO_PATH:-}
+      INSIGHTS_ICON_PATH: ${INSIGHTS_ICON_PATH:-}
+      INSIGHTS_BRANDS: ${INSIGHTS_BRANDS:-}
+      INSIGHTS_SITES: ${INSIGHTS_SITES:-}
+      GA4_PROPERTY_IDS: ${GA4_PROPERTY_IDS:-}
+      META_PAGE_IDS: ${META_PAGE_IDS:-}
+      SHOP_URL: ${SHOP_URL:-}
+      SHOP_INSIGHTS_KEY: ${SHOP_INSIGHTS_KEY:-}
+      LIBRARY_DOWNLOADS_URL: ${LIBRARY_DOWNLOADS_URL:-}
+      LIBRARY_DOWNLOADS_TOKEN: ${LIBRARY_DOWNLOADS_TOKEN:-}
+      LANDING_DOWNLOADS_URL: ${LANDING_DOWNLOADS_URL:-}
+      LANDING_DOWNLOADS_TOKEN: ${LANDING_DOWNLOADS_TOKEN:-}
+    expose:
+      - "3000"
+
+  postgres:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: insights
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a database password}
+      POSTGRES_DB: insights
+    volumes:
+      - insights-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insights -d insights"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  insights-db:

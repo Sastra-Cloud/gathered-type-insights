@@ -1,0 +1,526 @@
+/*
+ * The infographic canvas. It is drawn at its real pixel size and exported as an image, so every
+ * size is in px and nothing depends on the dashboard theme. Each look sets its palette as tokens
+ * for `data-mode="light"` and `"dark"`; channel hues come from the page as fixed inks.
+ */
+
+/* ---------- Layout shared by every look ---------- */
+
+.ig {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--gap);
+  padding: var(--pad-y) var(--pad-x);
+  background: var(--bg);
+  color: var(--fg);
+  line-height: 1.2;
+  text-align: left;
+  font-kerning: normal;
+  font-variant-numeric: lining-nums;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+}
+.ig *, .ig *::before, .ig *::after { box-sizing: border-box; }
+.ig > * { position: relative; z-index: 1; min-width: 0; }
+.ig h1, .ig h3, .ig p, .ig ul, .ig ol, .ig figure { margin: 0; padding: 0; }
+.ig ul, .ig ol { list-style: none; }
+
+.ig[data-format="portrait"] { --pad-x: 80px; --pad-y: 74px; --gap: 28px; --title: 72px; --hero: 212px; --fact: 72px; --label: 24px; --small: 18px; --org: 20px; }
+.ig[data-format="square"] { --pad-x: 68px; --pad-y: 60px; --gap: 22px; --title: 60px; --hero: 172px; --fact: 62px; --label: 21px; --small: 16px; --org: 18px; }
+/* Stories keep clear of the app's own bars at the top and bottom. */
+.ig[data-format="story"] { --pad-x: 84px; --pad-y: 176px; --gap: 32px; --title: 80px; --hero: 236px; --fact: 76px; --label: 25px; --small: 18px; --org: 21px; padding-bottom: 196px; }
+/* Without panels the main figure takes the room they would have had. */
+.ig[data-format="portrait"]:not(:has(.ig-blocks)) { --hero: 244px; }
+.ig[data-format="story"]:not(:has(.ig-blocks)) { --hero: 290px; }
+.ig[data-format="wide"] {
+  --pad-x: 72px; --pad-y: 62px; --gap: 22px; --title: 66px; --hero: 196px; --fact: 60px; --label: 21px; --small: 16px; --org: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  column-gap: 72px;
+  row-gap: 22px;
+}
+.ig[data-format="wide"] .ig-foot { grid-column: 1 / -1; }
+.ig-col { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; }
+.ig-col-a { justify-content: space-between; }
+.ig-col-b { justify-content: center; }
+.ig-col:has(> .ig-blocks[data-trend]) { justify-content: flex-start; }
+
+.ig-fit { display: block; width: 100%; white-space: nowrap; }
+.ig-fit > span { display: inline-block; }
+
+.ig-head { display: flex; flex-direction: column; gap: 16px; }
+.ig-masthead { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; font-size: var(--org); white-space: nowrap; }
+.ig-title { font-size: var(--title); line-height: 1; font-weight: inherit; }
+
+.ig-hero { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.ig:not(:has(.ig-blocks[data-trend])) > .ig-hero, .ig-col-a > .ig-hero { flex: 1 1 auto; justify-content: center; }
+.ig-hero-value { font-size: var(--hero); line-height: 0.9; }
+.ig-hero-label { font-size: var(--label); }
+
+.ig-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 40px; }
+/* Without a main figure the figures are the subject: they are larger and take the room it had. */
+.ig[data-format="portrait"][data-hero="false"] { --fact: 88px; }
+.ig[data-format="square"][data-hero="false"] { --fact: 76px; }
+.ig[data-format="story"][data-hero="false"] { --fact: 96px; }
+.ig[data-format="wide"][data-hero="false"] { --fact: 72px; }
+.ig[data-hero="false"]:not(:has(.ig-blocks[data-trend])) > .ig-facts,
+.ig[data-hero="false"] .ig-col-b > .ig-facts { flex: 1 1 auto; }
+.ig[data-hero="false"] .ig-facts { align-content: center; }
+/* Tiles and cards grow to fill it; figures without a box stay centered in it. */
+.ig-bento[data-hero="false"] .ig-facts,
+.ig-night[data-hero="false"] .ig-facts,
+.ig-custom[data-hero="false"]:is([data-figures="tiles"], [data-figures="cards"]):not([data-columns="1"]) .ig-facts { align-content: stretch; }
+.ig-fact { min-width: 0; }
+.ig-fact:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.ig-fact-top { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.ig-fact-top > .ig-fit { flex: 1 1 0; min-width: 0; width: auto; }
+.ig-fact-value { font-size: var(--fact); line-height: 1; }
+.ig-fact-label {
+  font-size: var(--label);
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.ig-change { display: inline-flex; align-items: center; gap: 0.3em; font-size: var(--small); font-weight: 600; white-space: nowrap; flex: none; }
+.ig-arrow { width: 0.72em; height: 0.72em; flex: none; }
+
+.ig-swatch {
+  display: inline-block;
+  flex: none;
+  width: 0.6em;
+  height: 0.6em;
+  margin-right: 0.45em;
+  border-radius: 50%;
+  vertical-align: 0.04em;
+}
+/* A figure across channels wears all four of their colors. */
+.ig-swatch[data-channel="all"] { background: conic-gradient(#2a78d6 0 25%, #eb6834 0 50%, #1baf7a 0 75%, #eda100 0); }
+.ig[data-mode="dark"] .ig-swatch[data-channel="all"] { background: conic-gradient(#3987e5 0 25%, #d95926 0 50%, #199e70 0 75%, #c98500 0); }
+
+.ig-blocks { display: flex; flex-direction: column; gap: 24px; min-height: 0; }
+.ig-blocks[data-trend] { flex: 1 1 0; }
+.ig-block { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.ig-block-title { font-size: var(--small); font-weight: 600; line-height: 1.2; }
+
+.ig-trend { flex: 1 1 0; min-height: 120px; }
+.ig-trend-plot { position: relative; flex: 1 1 0; min-height: 60px; }
+.ig-trend-plot > svg { position: absolute; inset: 0; display: block; overflow: visible; }
+.ig-axis { display: flex; justify-content: space-between; font-size: calc(var(--small) * 0.88); opacity: 0.7; }
+
+.ig-split-body { display: flex; flex-direction: column; gap: 14px; }
+.ig-split[data-variant="waffle"] .ig-split-body,
+.ig-split[data-variant="ring"] .ig-split-body,
+.ig-split[data-variant="circles"] .ig-split-body { flex-direction: row; align-items: center; gap: 32px; }
+.ig-split[data-variant="waffle"] .ig-legend,
+.ig-split[data-variant="ring"] .ig-legend,
+.ig-split[data-variant="circles"] .ig-legend { flex-direction: column; gap: 8px; }
+.ig-split-bar { display: flex; height: 34px; gap: 4px; }
+.ig-split-bar > span { min-width: 6px; border-radius: 6px; }
+.ig-legend { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: var(--small); }
+.ig-legend li { display: flex; align-items: center; white-space: nowrap; }
+.ig-legend-value { margin-left: 0.4em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ig-ledger { display: flex; flex-direction: column; gap: 8px; font-size: var(--label); }
+.ig-ledger li { display: flex; align-items: baseline; gap: 10px; }
+.ig-leader { flex: 1 1 auto; border-bottom: 2px dotted currentColor; opacity: 0.35; }
+.ig-ledger-value { font-variant-numeric: tabular-nums; }
+.ig-waffle { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; width: 340px; flex: none; }
+.ig-waffle > span { aspect-ratio: 1; }
+.ig-ring { width: 150px; height: 150px; flex: none; }
+.ig-ring-track { stroke: var(--track); }
+.ig-circles { display: flex; align-items: flex-start; flex: none; }
+.ig-circles figure { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-left: -26px; font-size: var(--small); font-weight: 600; }
+.ig-circles figure:first-child { margin-left: 0; }
+.ig-circle { display: block; width: calc(var(--d) * 1.45px); height: calc(var(--d) * 1.45px); border-radius: 50%; background: var(--ink); opacity: 0.9; mix-blend-mode: var(--blend, multiply); }
+
+.ig-countries ol { display: flex; flex-direction: column; gap: 9px; font-size: var(--small); }
+.ig-countries li { display: grid; grid-template-columns: minmax(0, 10em) minmax(0, 1fr) 3.2em; align-items: center; gap: 14px; }
+.ig-country-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ig-country-bar { height: 10px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.ig-country-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--ig-web); }
+.ig-country-value { text-align: right; font-variant-numeric: tabular-nums; }
+
+.ig-message { font-size: calc(var(--label) * 1.3); line-height: 1.2; }
+
+.ig-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 32px; font-size: calc(var(--small) * 0.88); }
+.ig-website { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
+.ig-notes { max-width: 74%; margin-left: auto; text-align: right; line-height: 1.35; opacity: 0.75; }
+
+.ig .ig-grain, .ig .ig-glow, .ig .ig-gridlines, .ig .ig-riso-stamp { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+/* The grain tile is dark specks on white: it darkens a light page, and inverted it lightens a dark one. */
+.ig .ig-grain { background-size: 160px 160px; mix-blend-mode: multiply; }
+.ig[data-mode="dark"] .ig-grain { filter: invert(1); mix-blend-mode: screen; }
+.ig .ig-gridlines {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Demo numbers must never pass for real ones, so the band is drawn into the image. */
+.ig .ig-demo { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; pointer-events: none; }
+.ig-demo span {
+  width: 150%;
+  padding: 10px 0;
+  transform: rotate(-24deg);
+  background: rgb(196 43 43 / 74%);
+  color: #ffffff;
+  text-align: center;
+  font: 700 28px/1.2 var(--font-geist-sans), system-ui, sans-serif;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* ---------- Paper ---------- */
+
+.ig-paper {
+  --bg: #f7f1e6;
+  --fg: #201c17;
+  --rule: rgb(32 28 23 / 40%);
+  --track: rgb(32 28 23 / 10%);
+  --ig-web: #2a78d6;
+  font-family: var(--ig-fraunces), Georgia, serif;
+  font-variation-settings: "SOFT" 50;
+}
+.ig-paper[data-mode="dark"] { --bg: #1c1915; --fg: #efe6d6; --rule: rgb(239 230 214 / 34%); --track: rgb(239 230 214 / 12%); --ig-web: #3987e5; }
+.ig-paper .ig-grain { opacity: 0.2; }
+.ig-paper[data-mode="dark"] .ig-grain { opacity: 0.12; }
+.ig-paper .ig-head { gap: 26px; }
+.ig-paper .ig-masthead { position: relative; padding-bottom: 14px; border-bottom: 3px solid currentColor; }
+.ig-paper .ig-masthead::after { content: ""; position: absolute; left: 0; right: 0; bottom: -8px; border-bottom: 1px solid currentColor; }
+.ig-paper .ig-org { font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; }
+.ig-paper .ig-period { font-style: italic; }
+.ig-paper .ig-title { font-style: italic; font-weight: 340; font-variation-settings: "SOFT" 100, "WONK" 1, "opsz" 144; letter-spacing: -0.02em; }
+.ig-paper .ig-hero { gap: 8px; }
+.ig-paper .ig-hero-value { font-weight: 300; font-variation-settings: "opsz" 144, "SOFT" 0; letter-spacing: -0.045em; line-height: 0.86; }
+.ig-paper .ig-hero-label { position: relative; align-self: flex-start; padding-bottom: 16px; font-size: calc(var(--label) * 1.3); font-weight: 500; }
+.ig-paper .ig-underline { position: absolute; left: -2%; bottom: -2px; width: 104%; height: 20px; overflow: visible; }
+.ig-paper .ig-hero-change { margin-top: 8px; font-family: var(--font-geist-mono), ui-monospace, monospace; font-weight: 500; }
+.ig-paper .ig-facts { column-gap: 52px; row-gap: 20px; }
+.ig-paper .ig-fact { padding-top: 16px; border-top: 1px solid var(--rule); }
+.ig-paper .ig-fact-value { font-weight: 380; font-variation-settings: "opsz" 120, "SOFT" 30; letter-spacing: -0.03em; }
+.ig-paper .ig-fact-label { margin-top: 6px; font-weight: 450; }
+.ig-paper .ig-change { font-family: var(--font-geist-mono), ui-monospace, monospace; font-weight: 500; }
+.ig-paper .ig-block-title { font-size: calc(var(--small) * 0.92); font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; }
+.ig-paper .ig-ledger { gap: 6px; }
+.ig-paper .ig-message { font-family: var(--ig-caveat), cursive; font-size: calc(var(--label) * 2); line-height: 1; transform: rotate(-1.6deg); transform-origin: left center; }
+.ig-paper .ig-foot { padding-top: 14px; border-top: 1px solid currentColor; font-family: var(--font-geist-mono), ui-monospace, monospace; }
+.ig-paper .ig-website { font-family: var(--ig-fraunces), Georgia, serif; font-size: calc(var(--small) * 1.3); font-style: italic; font-weight: 500; }
+
+/* ---------- Bento ---------- */
+
+.ig-bento {
+  --bg: #efeee9;
+  --fg: #161514;
+  --soft: rgb(22 21 20 / 62%);
+  --hero-bg: #161514;
+  --hero-fg: #f5f4ef;
+  --hero-pill: rgb(255 255 255 / 14%);
+  --tile: #dcd8cd;
+  --tile-pill: rgb(0 0 0 / 10%);
+  --surface: #fbfaf7;
+  --track: rgb(22 21 20 / 9%);
+  --ig-web: #2a78d6;
+  --radius: 34px;
+  font-family: var(--ig-bricolage), var(--font-geist-sans), sans-serif;
+}
+/* Tiles sit close to the edge with even gutters, on every size. */
+.ig-bento[data-format] { --pad-x: 46px; --gap: 16px; }
+.ig-bento[data-mode="dark"] {
+  --bg: #0d0d0c;
+  --fg: #f3f2ee;
+  --soft: rgb(243 242 238 / 62%);
+  --hero-bg: #f3f2ee;
+  --hero-fg: #0d0d0c;
+  --hero-pill: rgb(0 0 0 / 10%);
+  --tile: #2a2926;
+  --tile-pill: rgb(255 255 255 / 12%);
+  --surface: #1a1a18;
+  --track: rgb(243 242 238 / 10%);
+  --ig-web: #3987e5;
+}
+.ig-bento:not([data-format="story"]) { --pad-y: 46px; }
+.ig-bento .ig-head { gap: 10px; padding: 6px 10px 4px; }
+.ig-bento .ig-masthead { font-family: var(--font-geist-sans), system-ui, sans-serif; font-weight: 600; }
+.ig-bento .ig-period { color: var(--soft); font-weight: 500; }
+.ig-bento .ig-title { font-size: calc(var(--title) * 1.2); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; letter-spacing: -0.035em; }
+.ig-bento .ig-hero { position: relative; overflow: hidden; gap: 4px; padding: 32px 40px 34px; border-radius: var(--radius); background: var(--hero-bg); color: var(--hero-fg); }
+.ig-bento .ig-hero > * { position: relative; z-index: 1; }
+.ig-bento .ig-hero > .ig-hero-ink { position: absolute; z-index: 0; right: -70px; bottom: -90px; width: 300px; height: 300px; border-radius: 50%; }
+.ig-bento .ig-hero-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.ig-bento .ig-hero-label { font-family: var(--font-geist-sans), system-ui, sans-serif; font-weight: 600; }
+.ig-bento .ig-hero-value { font-size: calc(var(--hero) * 1.12); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; letter-spacing: -0.04em; line-height: 0.86; }
+.ig-bento .ig-change { padding: 6px 14px; border-radius: 99px; background: rgb(0 0 0 / 10%); font-family: var(--font-geist-sans), system-ui, sans-serif; }
+.ig-bento .ig-hero .ig-change { background: var(--hero-pill); }
+.ig-bento .ig-facts { gap: 16px; }
+.ig-bento .ig-fact { display: flex; flex-direction: column; justify-content: space-between; gap: 16px; padding: 24px 30px 26px; border-radius: var(--radius); background: var(--tile); }
+.ig-bento .ig-fact .ig-fact-top { align-items: flex-start; justify-content: space-between; }
+.ig-bento .ig-fact-label { font-family: var(--font-geist-sans), system-ui, sans-serif; font-size: calc(var(--label) * 0.9); font-weight: 600; }
+.ig-bento .ig-fact[data-channel="all"] .ig-change { background: var(--tile-pill); }
+.ig-bento:not([data-mode="dark"]) .ig-fact[data-channel="web"] .ig-change,
+.ig-bento:not([data-mode="dark"]) .ig-fact[data-channel="search"] .ig-change { background: rgb(255 255 255 / 20%); }
+.ig-bento .ig-fact-value { font-size: calc(var(--fact) * 1.18); font-weight: 800; font-variation-settings: "wdth" 80, "opsz" 96; letter-spacing: -0.035em; line-height: 0.9; }
+.ig-bento .ig-blocks { gap: 16px; }
+.ig-bento .ig-block { padding: 24px 30px; border-radius: var(--radius); background: var(--surface); }
+.ig-bento .ig-block-title { font-family: var(--font-geist-sans), system-ui, sans-serif; }
+.ig-bento .ig-legend, .ig-bento .ig-axis, .ig-bento .ig-countries ol { font-family: var(--font-geist-sans), system-ui, sans-serif; }
+.ig-bento .ig-split-bar { height: 46px; gap: 6px; }
+.ig-bento .ig-split-bar > span { border-radius: 14px; }
+.ig-bento .ig-message { padding: 0 10px; font-size: calc(var(--label) * 1.45); font-weight: 700; font-variation-settings: "wdth" 85; letter-spacing: -0.01em; }
+.ig-bento .ig-foot { padding: 0 10px; color: var(--soft); font-family: var(--font-geist-sans), system-ui, sans-serif; }
+.ig-bento .ig-website { color: var(--fg); }
+
+/* ---------- Field guide ---------- */
+
+.ig-field {
+  --bg: #ecebe6;
+  --fg: #1b1b19;
+  --grid: rgb(27 27 25 / 7%);
+  --cell: rgb(236 235 230 / 82%);
+  --track: rgb(27 27 25 / 9%);
+  --ig-web: #2a78d6;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+}
+.ig-field[data-mode="dark"] { --bg: #141413; --fg: #e8e6df; --grid: rgb(232 230 223 / 6%); --cell: rgb(20 20 19 / 85%); --track: rgb(232 230 223 / 11%); --ig-web: #3987e5; }
+.ig .ig-crop { position: absolute; z-index: 2; width: 30px; height: 30px; border: 0 solid var(--fg); }
+.ig-crop-tl { top: 26px; left: 26px; border-top-width: 2px !important; border-left-width: 2px !important; }
+.ig-crop-tr { top: 26px; right: 26px; border-top-width: 2px !important; border-right-width: 2px !important; }
+.ig-crop-bl { bottom: 26px; left: 26px; border-bottom-width: 2px !important; border-left-width: 2px !important; }
+.ig-crop-br { bottom: 26px; right: 26px; border-bottom-width: 2px !important; border-right-width: 2px !important; }
+.ig-field .ig-head { gap: 22px; }
+.ig-field .ig-masthead { padding: 10px 0; border-top: 2px solid currentColor; border-bottom: 1px solid currentColor; font-size: calc(var(--org) * 0.82); letter-spacing: 0.12em; text-transform: uppercase; }
+.ig-field .ig-title { font-family: var(--ig-instrument), Georgia, serif; font-size: calc(var(--title) * 1.25); letter-spacing: -0.02em; line-height: 0.95; }
+.ig-field .ig-fig { display: flex; gap: 16px; font-size: calc(var(--small) * 0.88); letter-spacing: 0.14em; text-transform: uppercase; }
+.ig-field .ig-fig span { opacity: 0.6; }
+.ig-field .ig-hero { gap: 12px; }
+.ig-field .ig-hero-value { font-family: var(--ig-instrument), Georgia, serif; font-size: calc(var(--hero) * 1.12); letter-spacing: -0.03em; line-height: 0.84; }
+.ig-field .ig-hero-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; letter-spacing: 0.05em; text-transform: uppercase; }
+.ig-field .ig-hero-label .ig-swatch { margin-right: 0; }
+.ig-field .ig-facts { gap: 0; border-top: 1.5px solid currentColor; border-left: 1.5px solid currentColor; }
+.ig-field .ig-fact { display: flex; flex-direction: column; gap: 10px; padding: 16px 22px 18px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; background: var(--cell); }
+.ig-field .ig-fact .ig-fact-top { justify-content: space-between; font-size: calc(var(--small) * 0.85); letter-spacing: 0.12em; }
+.ig-field .ig-fact .ig-swatch { width: 18px; height: 18px; margin: 0; }
+.ig-field .ig-fact-value { font-family: var(--ig-instrument), Georgia, serif; font-size: calc(var(--fact) * 1.18); line-height: 0.9; }
+.ig-field .ig-fact-label { font-size: calc(var(--label) * 0.7); letter-spacing: 0.05em; line-height: 1.3; text-transform: uppercase; }
+.ig-field .ig-fact-label .ig-change { margin-left: 12px; vertical-align: 0.02em; font-size: 1em; }
+.ig-field .ig-block-title { font-size: calc(var(--small) * 0.88); font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; }
+.ig-field .ig-block-title .ig-fig { display: inline; margin-right: 10px; opacity: 0.6; }
+.ig-field .ig-legend, .ig-field .ig-countries ol { font-size: calc(var(--small) * 0.92); }
+.ig-field .ig-country-bar { border-radius: 0; height: 8px; }
+.ig-field .ig-message { font-family: var(--ig-instrument), Georgia, serif; font-size: calc(var(--label) * 1.6); font-style: italic; }
+.ig-field .ig-foot { padding-top: 12px; border-top: 1px solid currentColor; font-size: calc(var(--small) * 0.78); }
+.ig-field .ig-website { font-size: calc(var(--small) * 0.9); letter-spacing: 0.12em; text-transform: uppercase; }
+
+/* ---------- Riso ---------- */
+
+.ig-riso {
+  --bg: #f8f4eb;
+  --fg: #1d1d1f;
+  --track: rgb(29 29 31 / 10%);
+  --ig-web: #2a78d6;
+  /* Inks overprint by darkening on paper, and by lightening on black stock. */
+  --blend: multiply;
+  font-family: var(--ig-bricolage), var(--font-geist-sans), sans-serif;
+}
+.ig-riso[data-mode="dark"] { --bg: #171614; --fg: #f1ece0; --track: rgb(241 236 224 / 12%); --ig-web: #3987e5; --blend: screen; }
+.ig-riso .ig-grain { opacity: 0.28; }
+.ig-riso[data-mode="dark"] .ig-grain { opacity: 0.16; }
+.ig .ig-riso-stamp {
+  inset: auto;
+  top: -14%;
+  right: -22%;
+  width: 74%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--ink) 0 36%, transparent 40%) 0 0 / 15px 15px;
+  opacity: 0.6;
+  mix-blend-mode: var(--blend);
+  -webkit-mask-image: radial-gradient(circle at 35% 65%, #000 25%, transparent 72%);
+  mask-image: radial-gradient(circle at 35% 65%, #000 25%, transparent 72%);
+}
+.ig-riso .ig-masthead { font-family: var(--font-geist-mono), ui-monospace, monospace; font-size: calc(var(--org) * 0.85); letter-spacing: 0.1em; text-transform: uppercase; }
+.ig-riso .ig-title { font-size: calc(var(--title) * 1.35); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; letter-spacing: -0.01em; line-height: 0.88; text-transform: uppercase; }
+.ig-riso .ig-hero-value { font-size: calc(var(--hero) * 1.25); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; letter-spacing: -0.02em; line-height: 0.82; text-shadow: 9px 7px 0 var(--second); }
+.ig-riso .ig-hero-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-family: var(--font-geist-mono), ui-monospace, monospace; font-size: calc(var(--label) * 0.85); letter-spacing: 0.06em; text-transform: uppercase; }
+.ig-riso .ig-facts { gap: 24px 28px; }
+.ig-riso .ig-fact { position: relative; padding-top: 12px; }
+.ig-riso .ig-dots { position: absolute; z-index: 0; left: -16px; top: -8px; width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle, var(--second) 0 38%, transparent 42%) 0 0 / 11px 11px; opacity: 0.85; mix-blend-mode: var(--blend); }
+.ig-riso .ig-fact > :not(.ig-dots) { position: relative; z-index: 1; }
+.ig-riso .ig-fact-value { font-size: calc(var(--fact) * 1.3); font-weight: 800; font-variation-settings: "wdth" 75, "opsz" 96; line-height: 0.9; }
+.ig-riso .ig-fact-label { margin-top: 6px; font-family: var(--font-geist-mono), ui-monospace, monospace; font-size: calc(var(--label) * 0.72); letter-spacing: 0.05em; text-transform: uppercase; }
+.ig-riso .ig-fact-label .ig-change { margin-left: 10px; font-size: 1em; }
+.ig-riso .ig-change { font-family: var(--font-geist-mono), ui-monospace, monospace; }
+.ig-riso .ig-block-title, .ig-riso .ig-legend, .ig-riso .ig-axis, .ig-riso .ig-countries ol { font-family: var(--font-geist-mono), ui-monospace, monospace; }
+.ig-riso .ig-block-title { font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; }
+.ig-riso .ig-message { align-self: flex-start; padding: 10px 18px 8px; background: var(--fg); color: var(--bg); font-size: calc(var(--label) * 1.45); font-weight: 800; font-variation-settings: "wdth" 75; line-height: 1; text-transform: uppercase; transform: rotate(-1.8deg); transform-origin: left center; }
+.ig-col-a > .ig-message { align-self: flex-start; }
+.ig-riso .ig-foot { font-family: var(--font-geist-mono), ui-monospace, monospace; font-size: calc(var(--small) * 0.78); }
+
+/* ---------- Night ---------- */
+
+.ig-night {
+  --bg: #07080d;
+  --fg: #f2f1ee;
+  --soft: rgb(242 241 238 / 76%);
+  --card: rgb(255 255 255 / 5%);
+  --card-edge: rgb(255 255 255 / 11%);
+  --track: rgb(255 255 255 / 10%);
+  --ig-web: #3987e5;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+.ig-night[data-mode="light"] { --bg: #f4f4f1; --fg: #121212; --soft: rgb(18 18 18 / 70%); --card: rgb(255 255 255 / 66%); --card-edge: rgb(18 18 18 / 9%); --track: rgb(18 18 18 / 9%); --ig-web: #2a78d6; }
+.ig-night .ig-masthead { color: var(--soft); font-weight: 500; }
+.ig-night .ig-org { color: var(--fg); font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
+.ig-night .ig-title { font-family: var(--ig-unbounded), sans-serif; font-size: calc(var(--title) * 0.92); font-weight: 600; letter-spacing: -0.02em; }
+.ig-night .ig-hero { gap: 14px; }
+.ig-night .ig-hero-label { display: flex; align-items: center; color: var(--soft); }
+.ig-night .ig-hero-value { font-family: var(--ig-unbounded), sans-serif; font-size: calc(var(--hero) * 0.9); font-weight: 500; letter-spacing: -0.045em; line-height: 0.95; }
+.ig-night .ig-hero-change { align-self: flex-start; padding: 8px 18px; border: 1px solid var(--card-edge); border-radius: 99px; background: var(--card); }
+.ig-night .ig-facts { gap: 18px; }
+.ig-night .ig-fact { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; padding: 22px 26px 24px; border: 1px solid var(--card-edge); border-radius: 28px; background: var(--card); box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%); }
+.ig-night .ig-fact .ig-swatch { box-shadow: 0 0 9px 0 var(--ink); }
+.ig-night .ig-fact-label { color: var(--soft); font-size: calc(var(--label) * 0.86); }
+.ig-night .ig-fact-value { font-family: var(--ig-unbounded), sans-serif; font-size: calc(var(--fact) * 0.9); font-weight: 500; letter-spacing: -0.035em; }
+.ig-night .ig-change { color: var(--soft); font-weight: 500; }
+.ig-night .ig-block { padding: 22px 26px; border: 1px solid var(--card-edge); border-radius: 28px; background: var(--card); }
+.ig-night .ig-block-title { color: var(--soft); font-weight: 500; }
+.ig-night .ig-message { font-size: calc(var(--label) * 1.3); font-weight: 500; }
+.ig-night .ig-foot { color: var(--soft); }
+.ig-night .ig-website { color: var(--fg); }
+
+/* ---------- Custom ---------- */
+
+.ig-custom {
+  --bg: #ffffff;
+  --fg: #121212;
+  --surface: #f2f2f0;
+  --rule: rgb(18 18 18 / 14%);
+  --soft: rgb(18 18 18 / 68%);
+  --grid: rgb(18 18 18 / 6%);
+  --track: rgb(18 18 18 / 9%);
+  --ig-web: #2a78d6;
+  --radius: 18px;
+  --body-font: var(--font-geist-sans), system-ui, sans-serif;
+  --num-font: var(--font-geist-sans), system-ui, sans-serif;
+  --num-weight: 650;
+  --num-settings: normal;
+  --num-tracking: -0.045em;
+  --title-font: var(--num-font);
+  --title-weight: 700;
+  --title-settings: normal;
+  font-family: var(--body-font);
+}
+.ig-custom[data-tone="warm"] { --bg: #f8f3ea; --fg: #221d17; --surface: #efe6d8; --rule: rgb(34 29 23 / 16%); --soft: rgb(34 29 23 / 68%); --grid: rgb(34 29 23 / 6%); --track: rgb(34 29 23 / 10%); }
+.ig-custom[data-tone="cool"] { --bg: #eef1f4; --fg: #111821; --surface: #e0e6ec; --rule: rgb(17 24 33 / 14%); --soft: rgb(17 24 33 / 68%); --grid: rgb(17 24 33 / 6%); --track: rgb(17 24 33 / 9%); }
+.ig-custom[data-mode="dark"] { --bg: #0f0f0f; --fg: #f2f2f0; --surface: #1c1c1b; --rule: rgb(242 242 240 / 14%); --soft: rgb(242 242 240 / 66%); --grid: rgb(242 242 240 / 6%); --track: rgb(242 242 240 / 10%); --ig-web: #3987e5; }
+.ig-custom[data-mode="dark"][data-tone="warm"] { --bg: #1b1713; --fg: #f3ece1; --surface: #29231d; --rule: rgb(243 236 225 / 14%); --soft: rgb(243 236 225 / 66%); --grid: rgb(243 236 225 / 6%); --track: rgb(243 236 225 / 10%); }
+.ig-custom[data-mode="dark"][data-tone="cool"] { --bg: #0d1218; --fg: #eef2f6; --surface: #18202a; --rule: rgb(238 242 246 / 14%); --soft: rgb(238 242 246 / 66%); --grid: rgb(238 242 246 / 6%); --track: rgb(238 242 246 / 10%); }
+
+.ig-custom[data-type="serif"] { --body-font: var(--ig-fraunces), Georgia, serif; --num-font: var(--ig-fraunces), Georgia, serif; --num-weight: 360; --num-settings: "opsz" 144, "SOFT" 30; --num-tracking: -0.035em; --title-weight: 400; --title-settings: "opsz" 144, "SOFT" 60; }
+.ig-custom[data-type="condensed"] { --num-font: var(--ig-bricolage), sans-serif; --num-weight: 800; --num-settings: "wdth" 75, "opsz" 96; --num-tracking: -0.03em; --title-weight: 800; --title-settings: "wdth" 75, "opsz" 96; }
+.ig-custom[data-type="wide"] { --num-font: var(--ig-unbounded), sans-serif; --num-weight: 500; --num-tracking: -0.045em; --title-weight: 600; }
+.ig-custom[data-type="mono"] { --body-font: var(--font-geist-mono), ui-monospace, monospace; --num-font: var(--font-geist-mono), ui-monospace, monospace; --num-weight: 500; --num-tracking: -0.06em; --title-weight: 600; }
+.ig-custom[data-type="wide"] .ig-title { font-size: calc(var(--title) * 0.9); }
+
+.ig-custom[data-corners="round"] { --radius: 34px; }
+.ig-custom[data-corners="square"] { --radius: 0px; }
+
+.ig-custom .ig-masthead { color: var(--soft); font-weight: 500; }
+.ig-custom .ig-org { color: var(--fg); font-weight: 700; letter-spacing: 0.04em; }
+.ig-custom .ig-title, .ig-custom .ig-hero-value, .ig-custom .ig-fact-value { font-family: var(--num-font); }
+.ig-custom .ig-title { font-weight: var(--title-weight); font-variation-settings: var(--title-settings); letter-spacing: -0.025em; }
+.ig-custom .ig-hero-value, .ig-custom .ig-fact-value { font-weight: var(--num-weight); font-variation-settings: var(--num-settings); letter-spacing: var(--num-tracking); }
+.ig-custom .ig-hero { gap: 12px; }
+.ig-custom .ig-hero-label { display: flex; align-items: center; color: var(--soft); font-weight: 500; }
+.ig-custom .ig-hero-change { align-self: flex-start; padding: 7px 16px; border-radius: max(var(--radius), 8px); background: var(--surface); }
+.ig-custom .ig-change { font-weight: 600; }
+.ig-custom .ig-fact { display: flex; flex-direction: column; gap: 10px; }
+.ig-custom .ig-fact .ig-change { align-self: flex-start; opacity: 0.85; }
+.ig-custom .ig-fact-label { font-size: calc(var(--label) * 0.9); }
+
+/* Figure styles: color tiles, quiet cards, or plain figures on a colored rule. */
+.ig-custom[data-figures="tiles"] .ig-facts, .ig-custom[data-figures="cards"] .ig-facts { gap: 16px; }
+/* A tall tile or card keeps its figure at the bottom, like a caption under a picture. */
+.ig-custom[data-figures="tiles"] .ig-fact { justify-content: flex-end; padding: 24px 28px; border-radius: var(--radius); background: var(--surface); }
+.ig-custom[data-figures="cards"] .ig-fact { justify-content: flex-end; padding: 22px 26px; border: 1.5px solid var(--rule); border-radius: var(--radius); background: var(--surface); }
+.ig-custom[data-figures="plain"] .ig-fact { padding-top: 16px; border-top: 4px solid var(--fg); }
+.ig-custom[data-figures="plain"] .ig-facts { column-gap: 44px; }
+.ig-custom[data-figures="tiles"] .ig-block, .ig-custom[data-figures="cards"] .ig-block { padding: 22px 26px; border-radius: var(--radius); background: var(--surface); }
+.ig-custom[data-figures="cards"] .ig-block { border: 1.5px solid var(--rule); }
+.ig-custom[data-figures="plain"] .ig-block { padding-top: 14px; border-top: 1.5px solid var(--rule); }
+.ig-custom[data-figures="tiles"] .ig-blocks, .ig-custom[data-figures="cards"] .ig-blocks { gap: 16px; }
+.ig-custom .ig-split-bar > span { border-radius: min(var(--radius), 10px); }
+
+/* Three across, and a list with the figure, its label and its change on one line. */
+.ig-custom[data-columns="3"] .ig-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ig-custom[data-columns="3"] .ig-fact:last-child:nth-child(odd) { grid-column: auto; }
+.ig-custom[data-columns="3"] { --fact: calc(var(--label) * 2.5); }
+.ig-custom[data-columns="3"][data-hero="false"] { --fact: calc(var(--label) * 2.9); }
+.ig-custom[data-columns="1"] .ig-facts { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+.ig-custom[data-columns="1"] .ig-fact { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.2fr) auto; align-items: center; column-gap: 24px; }
+.ig-custom[data-columns="1"][data-figures="tiles"] .ig-fact, .ig-custom[data-columns="1"][data-figures="cards"] .ig-fact { padding: 16px 26px; }
+.ig-custom[data-columns="1"][data-figures="plain"] .ig-fact { padding-top: 12px; border-top-width: 3px; }
+.ig-custom[data-columns="1"] .ig-fact-value { font-size: calc(var(--fact) * 0.82); }
+.ig-custom[data-columns="1"] .ig-fact .ig-change { align-self: center; }
+
+.ig-custom[data-align="center"] { text-align: center; }
+.ig-custom[data-align="center"] .ig-masthead { flex-direction: column; align-items: center; gap: 6px; }
+.ig-custom[data-align="center"] .ig-hero { align-items: center; }
+.ig-custom[data-align="center"] .ig-hero-label { justify-content: center; }
+.ig-custom[data-align="center"] .ig-hero-change { align-self: center; }
+.ig-custom[data-align="center"]:not([data-columns="1"]) .ig-fact { align-items: center; }
+.ig-custom[data-align="center"]:not([data-columns="1"]) .ig-fact .ig-change { align-self: center; }
+.ig-custom[data-align="center"][data-columns="1"] .ig-fact { text-align: left; }
+.ig-custom[data-align="center"] .ig-legend { justify-content: center; }
+.ig-custom[data-align="center"] .ig-split-body { align-items: center; }
+.ig-custom[data-align="center"] .ig-split[data-variant="ring"] .ig-split-body,
+.ig-custom[data-align="center"] .ig-split[data-variant="waffle"] .ig-split-body { justify-content: center; text-align: left; }
+.ig-custom[data-align="center"] .ig-ledger, .ig-custom[data-align="center"] .ig-countries ol { text-align: left; }
+.ig-custom[data-align="center"] .ig-foot { flex-direction: column; align-items: center; gap: 10px; }
+.ig-custom[data-align="center"] .ig-notes { max-width: 100%; margin: 0; text-align: center; }
+
+.ig-custom .ig-grain { opacity: 0.18; }
+.ig-custom[data-mode="dark"] .ig-grain { opacity: 0.1; }
+.ig-custom .ig-message { font-weight: 600; }
+.ig-custom .ig-foot { color: var(--soft); }
+.ig-custom .ig-website { color: var(--fg); }
+
+/* ---------- Thumbnails in the look picker ---------- */
+
+.ig-thumb { position: relative; display: grid; flex: none; width: 44px; height: 54px; gap: 4px; padding: 6px; overflow: hidden; border-radius: 6px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%); grid-template: "a a" 1fr "b c" 1fr / 1fr 1fr; }
+.ig-thumb i { display: block; border-radius: 2px; }
+.ig-thumb i:nth-child(1) { grid-area: a; }
+.ig-thumb-paper { background: #f7f1e6; }
+.ig-thumb-paper i { border-radius: 0; border-top: 1.5px solid #201c17; }
+.ig-thumb-paper i:nth-child(1) { border-top-width: 3px; background: radial-gradient(60% 30% at 40% 70%, #201c17 0 60%, transparent 62%); }
+.ig-thumb-bento { background: #efeee9; gap: 3px; padding: 4px; }
+.ig-thumb-bento i { border-radius: 4px; }
+.ig-thumb-bento i:nth-child(1) { background: #161514; }
+.ig-thumb-bento i:nth-child(2) { background: #2a78d6; }
+.ig-thumb-bento i:nth-child(3) { background: #eb6834; }
+.ig-thumb-field { background: #ecebe6 linear-gradient(rgb(0 0 0 / 9%) 1px, transparent 1px) 0 0 / 6px 6px; }
+.ig-thumb-field i { border: 1px solid #1b1b19; border-radius: 0; }
+.ig-thumb-field i:nth-child(1) { border-width: 2px 0 1px; }
+.ig-thumb-riso { background: #f8f4eb; }
+.ig-thumb-riso i:nth-child(1) { background: radial-gradient(circle, #e87ba4 0 38%, transparent 42%) 0 0 / 4px 4px; border-radius: 50%; }
+.ig-thumb-riso i:nth-child(2) { background: #1d1d1f; }
+.ig-thumb-riso i:nth-child(3) { background: radial-gradient(circle, #2a78d6 0 38%, transparent 42%) 0 0 / 4px 4px; }
+.ig-thumb-night { background: radial-gradient(70% 50% at 0% 0%, rgb(57 135 229 / 60%), transparent), radial-gradient(70% 50% at 100% 100%, rgb(25 158 112 / 55%), transparent), #07080d; }
+.ig-thumb-night i { border: 1px solid rgb(255 255 255 / 22%); border-radius: 4px; background: rgb(255 255 255 / 7%); }
+.ig-thumb-custom { background: linear-gradient(135deg, #ffffff 0 50%, #141414 50%); }
+.ig-thumb-custom i { border-radius: 4px; }
+.ig-thumb-custom i:nth-child(1) { background: transparent; border: 1.5px dashed #8a8a8a; }
+.ig-thumb-custom i:nth-child(2) { background: #1baf7a; }
+.ig-thumb-custom i:nth-child(3) { background: #eda100; }
+
+/* In the studio, the words on the image open their field. Pointers only, so a tap never leaves an outline in an export. */
+@media (hover: hover) {
+  .ig-preview .ig [data-edit] { cursor: text; }
+  .ig-preview .ig [data-edit]:hover { outline: 3px dashed rgb(128 128 128 / 70%); outline-offset: 8px; border-radius: 2px; }
+}
