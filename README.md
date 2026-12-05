@@ -211,13 +211,13 @@ Set these on the app. Leave them blank to keep backups off.
 
 Give each installation its own bucket, or its own `BACKUP_S3_PREFIX` when installations share a
 bucket. After a successful backup, retention lists objects under that prefix and deletes only
-names that match this app's backup keys (`<prefix>/<database>-<YYYYMMDD>T<HHMMSS>Z.dump`). It
-does not look at the history table. A shared prefix would let one installation delete another's
-backups.
+names that match this database (`<prefix>/<database-name>-<YYYYMMDD>T<HHMMSS>Z.dump`). It does
+not look at the history table, and it does not delete another database's files. A shared prefix
+without a distinct database name would let one installation delete another's backups.
 
 The image installs a PostgreSQL client of major version `PG_CLIENT_VERSION` (default `19`, the
 same major as `postgres:19-alpine`). `compose.yaml` passes that build arg. Rebuild the image
-after changing it. `pg_dump` must be the same version as the server, or newer. The Account page
+after changing it. `pg_dump` must be the same major version as the server, or newer. The Account page
 shows a clear error when it is not.
 
 Sign in as an admin, open **Account**, and press **Back up now**. The page shows the time and
@@ -237,21 +237,26 @@ Practice on a new empty database before you replace the one the app is using.
 2. Stop the app so nothing writes during the restore.
 3. Create an empty database, restore into it, and check the data before you point the app at it.
 
-Put the database password in `PGPASSWORD` so it is not part of the command text. Change the host,
-port, user and file name to match yours.
+Put the database password in `PGPASSWORD` so it is not part of the command text. `read -rs` keeps
+the password out of shell history. Change the host, port, user and file name to match yours.
+`--exit-on-error` stops the restore on the first error instead of continuing.
 
 ```bash
-export PGPASSWORD='the database password'
-pg_restore --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights_restore ./insights-20261205T030000Z.dump
+read -rs PGPASSWORD
+export PGPASSWORD
+pg_restore --exit-on-error --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights_restore ./insights-20261205T030000Z.dump
+unset PGPASSWORD
 ```
 
 If the machine has Docker but not the client tools, the official image can run `pg_restore`.
-`host.docker.internal` reaches a database published on the host.
+`host.docker.internal` reaches a database published on the host. The container inherits
+`PGPASSWORD` from the shell. Set it with `read -rs`, as above, and do not type the password into
+the `docker run` command.
 
 ```bash
 docker run --rm --env PGPASSWORD --env PGHOST=host.docker.internal --env PGPORT=5432 --env PGUSER=insights \
   -v "$PWD:/dump" postgres:19-alpine \
-  pg_restore --no-owner --no-privileges --dbname insights_restore /dump/insights-20261205T030000Z.dump
+  pg_restore --exit-on-error --no-owner --no-privileges --dbname insights_restore /dump/insights-20261205T030000Z.dump
 ```
 
 To replace the live database, stop the app first and take a volume snapshot or another dump.
@@ -259,7 +264,10 @@ To replace the live database, stop the app first and take a volume snapshot or a
 Start the app again after the restore finishes.
 
 ```bash
-pg_restore --clean --if-exists --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights ./insights-20261205T030000Z.dump
+read -rs PGPASSWORD
+export PGPASSWORD
+pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights ./insights-20261205T030000Z.dump
+unset PGPASSWORD
 ```
 
 ## Access and backups

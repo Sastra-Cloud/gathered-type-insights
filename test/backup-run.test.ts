@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { spawnPgDump, type DumpExit, type DumpHandle } from "@/backup/pgdump";
 import { readStorageConfig } from "@/backup/logic";
 import { executeBackup, type BackupLock, type BackupStorage, type RunStore, type SpawnDump } from "@/backup/run";
+import { runBackup } from "@/backup/service";
 
 const config = readStorageConfig({
   BACKUP_S3_ENDPOINT: "https://acct.r2.cloudflarestorage.com",
@@ -55,11 +56,33 @@ function streamDump(options: { stdout?: string; stderr?: string; code?: number |
   return handle;
 }
 
+/** Stdout ends cleanly, and only then does the process exit non-zero. A pipe that ends the upload body would store the bytes. */
+function lateFailureDump(): DumpHandle {
+  const stdout = new Readable({ read() {} });
+  const stderr = new Readable({ read() {} });
+  let finish: (result: DumpExit) => void = () => {};
+  const done = new Promise<DumpExit>((resolve) => {
+    finish = resolve;
+  });
+  queueMicrotask(() => {
+    stderr.push(Buffer.from("late failure"));
+    stderr.push(null);
+    stdout.once("end", () => {
+      setTimeout(() => finish({ code: 1, signal: null }), 30);
+    });
+    stdout.push(Buffer.from("PGDMP-partial"));
+    stdout.push(null);
+  });
+  return { stdout, stderr, kill() {}, done };
+}
+
 function createLock(ok = true) {
   const state = {
     released: false,
     held: true,
     checks: 0,
+    stale: 0,
+    recorded: [] as Array<{ objectKey: string; sizeBytes: number; warning: string | null }>,
     lose: null as ((error: Error) => void) | null,
   };
   const lock: BackupLock = {
@@ -72,6 +95,14 @@ function createLock(ok = true) {
     async stillHeld() {
       state.checks += 1;
       return state.held;
+    },
+    async recordSuccess(patch) {
+      if (!state.held) return false;
+      state.recorded.push(patch);
+      return true;
+    },
+    async failStale() {
+      state.stale += 1;
     },
     async release() {
       state.released = true;
@@ -119,10 +150,13 @@ function createStorage(options?: {
   const uploaded: string[] = [];
   const completed = new Set<string>();
   const existing = new Set(options?.existing ?? []);
+  const owners = new Map<string, string>();
   const stats = { heads: 0, lists: 0 };
+  let stamped = "";
   const storage: BackupStorage = {
-    async upload(key, body, signal) {
+    async upload(key, body, signal, uploadOptions) {
       uploaded.push(key);
+      stamped = uploadOptions?.runId != null ? String(uploadOptions.runId) : "";
       if (options?.rejectUpload) throw options.rejectUpload;
       if (signal.aborted) throw Object.assign(new Error("aborted"), { objectMayExist: false });
       const onAbort = () => {
@@ -134,8 +168,13 @@ function createStorage(options?: {
           void chunk;
           if (signal.aborted) throw Object.assign(new Error("aborted"), { objectMayExist: true });
         }
-        if (options?.failUpload) throw Object.assign(new Error("network down"), { objectMayExist: true });
+        if (options?.failUpload) {
+          owners.set(key, stamped);
+          completed.add(key);
+          throw Object.assign(new Error("network down"), { objectMayExist: true });
+        }
         completed.add(key);
+        owners.set(key, stamped);
       } catch (error) {
         if (error && typeof error === "object" && "objectMayExist" in error) throw error;
         throw Object.assign(error instanceof Error ? error : new Error("upload failed"), { objectMayExist: true });
@@ -157,9 +196,12 @@ function createStorage(options?: {
           else signal?.addEventListener("abort", abort, { once: true });
         });
       }
-      if (options?.sticky && uploaded.includes(key)) return { size: options.size ?? 1200 };
+      const size = options?.size ?? 1200;
+      const owned = owners.get(key) || stamped || null;
+      if (options?.sticky && uploaded.includes(key)) return { size, runId: owned };
       if (removed.includes(key)) return null;
-      if (completed.has(key) || existing.has(key)) return { size: options?.size ?? 1200 };
+      if (completed.has(key)) return { size, runId: owned };
+      if (existing.has(key)) return { size, runId: "other-run" };
       return null;
     },
     async list() {
@@ -216,6 +258,7 @@ describe("backup run", () => {
         "gathered-type-insights/insights-20260201T000000Z.dump",
         "gathered-type-insights/insights-20261205T030405Z.dump",
         "gathered-type-insights/notes.txt",
+        "gathered-type-insights/otherdb-20260101T000000Z.dump",
       ],
     });
     const runs = createRuns();
@@ -233,7 +276,9 @@ describe("backup run", () => {
     expect(seen.args.join(" ")).not.toContain("db-password");
     expect(storage.removed).toEqual(["gathered-type-insights/insights-20260101T000000Z.dump"]);
     expect(storage.removed).not.toContain("gathered-type-insights/notes.txt");
-    expect(runs.finished[0]?.status).toBe("success");
+    expect(storage.removed).not.toContain("gathered-type-insights/otherdb-20260101T000000Z.dump");
+    expect(lock.state.recorded[0]).toMatchObject({ objectKey: "gathered-type-insights/insights-20261205T030405Z.dump", sizeBytes: 1200 });
+    expect(runs.finished).toEqual([]);
     expect(lock.state.released).toBe(true);
   });
 
@@ -251,7 +296,8 @@ describe("backup run", () => {
     const fresh = createRuns({ fresh: true });
     const again = await executeBackup({ ...input({}), lock: held.lock, runs: fresh.runs });
     expect(again).toEqual({ outcome: "already-running" });
-    expect(fresh.calls).toEqual(["failStale", "fresh"]);
+    expect(fresh.calls).toEqual(["fresh"]);
+    expect(held.state.stale).toBe(1);
     expect(held.state.released).toBe(true);
   });
 
@@ -270,7 +316,8 @@ describe("backup run", () => {
       expect(result.error).toContain("exited with code 1");
       expect(result.error).not.toContain("db-password");
     }
-    expect(storage.removed.length).toBe(1);
+    expect(storage.completed.size).toBe(0);
+    expect(storage.removed).toEqual([]);
     expect(runs.finished[0]?.status).toBe("failed");
   });
 
@@ -311,9 +358,19 @@ describe("backup run", () => {
       spawn: () => ended("", { code: null, signal: null, error: Object.assign(new Error("spawn pg_dump ENOENT"), { code: "ENOENT" }) }),
     });
     expect(missing.outcome).toBe("failed");
-    if (missing.outcome === "failed") expect(missing.error).toMatch(/not available/);
+    if (missing.outcome === "failed") expect(missing.error).toMatch(/^client-missing/);
 
-    const older = createRuns({ server: 190100 });
+    const sameMajor = createRuns({ server: 190100 });
+    const sameStorage = createStorage();
+    const allowed = await executeBackup({
+      ...input({}),
+      runs: sameMajor.runs,
+      storage: sameStorage.storage,
+      spawn: (args) => (args.includes("--version") ? ended("pg_dump (PostgreSQL) 19.0\n", { code: 0, signal: null }) : streamDump({})),
+    });
+    expect(allowed.outcome).toBe("success");
+
+    const older = createRuns({ server: 200000 });
     const storage = createStorage();
     const result = await executeBackup({
       ...input({}),
@@ -322,7 +379,7 @@ describe("backup run", () => {
       spawn: (args) => (args.includes("--version") ? ended("pg_dump (PostgreSQL) 19.0\n", { code: 0, signal: null }) : streamDump({})),
     });
     expect(result.outcome).toBe("failed");
-    if (result.outcome === "failed") expect(result.error).toMatch(/older than PostgreSQL 19.1/);
+    if (result.outcome === "failed") expect(result.error).toBe("client-older:19.0:20.0");
     expect(storage.uploaded).toEqual([]);
   });
 
@@ -356,13 +413,17 @@ describe("backup run", () => {
     const newKey = "gathered-type-insights/insights-20261205T030405Z.dump";
     const storage = createStorage({ keys: [oldKey, newKey] });
     const runs = createRuns();
-    runs.runs.finish = async (_id, patch) => {
-      runs.finished.push(patch);
-      if (patch.status === "success") throw new Error("success write failed");
+    const lock = createLock();
+    lock.lock.recordSuccess = async () => {
+      throw new Error("success write failed");
     };
-    const result = await executeBackup({ ...input({ retention: 1 }), storage: storage.storage, runs: runs.runs });
+    const result = await executeBackup({ ...input({ retention: 1 }), storage: storage.storage, runs: runs.runs, lock: lock.lock });
     expect(result.outcome).toBe("failed");
-    if (result.outcome === "failed") expect(result.error).toMatch(/object was kept/);
+    if (result.outcome === "failed") {
+      expect(result.error).toMatch(/ownership could not be confirmed/);
+      expect(result.error).toMatch(/kept/);
+      expect(result.error).not.toMatch(/no longer held/);
+    }
     expect(storage.completed.has(newKey)).toBe(true);
     expect(storage.removed).not.toContain(newKey);
     expect(storage.removed).not.toContain(oldKey);
@@ -402,14 +463,15 @@ describe("backup run", () => {
     let checks = 0;
     lock.lock.stillHeld = async () => {
       checks += 1;
-      return checks === 1;
+      return false;
     };
     const result = await executeBackup({ ...input({ retention: 1 }), storage: storage.storage, lock: lock.lock });
     expect(result.outcome).toBe("success");
     if (result.outcome === "success") expect(result.warning).toMatch(/Retention was skipped/);
     expect(storage.removed).not.toContain(oldKey);
     expect(storage.removed).not.toContain(newKey);
-    expect(checks).toBe(2);
+    expect(checks).toBe(1);
+    expect(lock.state.recorded).toHaveLength(1);
   });
 
   it("stops the dump when the lock connection is lost and does not keep a partial object", async () => {
@@ -434,7 +496,7 @@ describe("backup run", () => {
     if (result.outcome === "failed") expect(result.error).toMatch(/lock was lost/);
     expect(dump.killed).toBe(true);
     expect(storage.completed.size).toBe(0);
-    expect(storage.removed.length).toBe(1);
+    expect(storage.removed).toEqual([]);
     expect(runs.finished[0]?.status).toBe("failed");
     expect(lock.state.released).toBe(true);
   });
@@ -494,15 +556,16 @@ describe("backup run", () => {
     expect(runs.finished[0]?.status).toBe("failed");
     expect(runs.finished[0]?.error).not.toContain("db-password");
 
-    const stale = createRuns();
-    stale.runs.failStale = async () => {
+    const staleRuns = createRuns();
+    const staleLock = createLock();
+    staleLock.lock.failStale = async () => {
       throw new Error("stale check failed password=db-password");
     };
-    const again = await executeBackup({ ...input({ trigger: "schedule" }), runs: stale.runs });
+    const again = await executeBackup({ ...input({ trigger: "schedule" }), runs: staleRuns.runs, lock: staleLock.lock });
     expect(again.outcome).toBe("failed");
     if (again.outcome === "failed") expect(again.error).not.toContain("db-password");
-    expect(stale.calls).toContain("start");
-    expect(stale.finished.at(-1)?.status).toBe("failed");
+    expect(staleRuns.calls).toContain("start");
+    expect(staleRuns.finished.at(-1)?.status).toBe("failed");
   });
 
   it("records a failed run when pg_dump is not on PATH", async () => {
@@ -516,9 +579,156 @@ describe("backup run", () => {
       pgEnv: { NODE_ENV: "test", PATH: "/no/such/backup/bin", HOME: "/tmp", PGPASSWORD: "db-password", PGDATABASE: "insights" },
     });
     expect(result.outcome).toBe("failed");
-    if (result.outcome === "failed") expect(result.error).toMatch(/not available/);
+    if (result.outcome === "failed") expect(result.error).toMatch(/^client-missing/);
     expect(runs.calls).toContain("start");
     expect(runs.finished[0]?.status).toBe("failed");
     expect(storage.uploaded).toEqual([]);
+  });
+
+  it("does not store an object when pg_dump exits non-zero after stdout has already ended", async () => {
+    const storage = createStorage();
+    const result = await executeBackup({
+      ...input({}),
+      storage: storage.storage,
+      spawn: (args) => (args.includes("--version") ? ended("pg_dump (PostgreSQL) 19.0\n", { code: 0, signal: null }) : lateFailureDump()),
+    });
+    expect(result.outcome).toBe("failed");
+    expect(storage.completed.size).toBe(0);
+  });
+
+  it("does not delete another run's object when this upload's outcome is unknown", async () => {
+    const key = "gathered-type-insights/insights-20261205T030405Z.dump";
+    const removed: string[] = [];
+    let planted = false;
+    const result = await executeBackup({
+      ...input({}),
+      storage: {
+        async upload() {
+          planted = true;
+          throw Object.assign(new Error("aborted"), { objectMayExist: true, uploadId: "upload-42" });
+        },
+        async head(headKey) {
+          if (planted && headKey === key) return { size: 80, runId: "999" };
+          return null;
+        },
+        async list() {
+          return [];
+        },
+        async remove(removeKey) {
+          removed.push(removeKey);
+        },
+      },
+    });
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "failed") {
+      expect(result.error).toContain(key);
+      expect(result.error).toMatch(/Left/);
+      expect(result.error).toMatch(/not created by this run/);
+    }
+    expect(removed).toEqual([]);
+  });
+
+  it("names the key and upload id when cleanup cannot confirm the object is gone", async () => {
+    const key = "gathered-type-insights/insights-20261205T030405Z.dump";
+    let headCalls = 0;
+    const result = await executeBackup({
+      ...input({}),
+      storage: {
+        async upload() {
+          throw Object.assign(new Error("timed out"), { objectMayExist: true, uploadId: "upload-9" });
+        },
+        async head() {
+          headCalls += 1;
+          if (headCalls === 1) return null;
+          throw new Error("head timed out");
+        },
+        async list() {
+          return [];
+        },
+        async remove() {},
+      },
+    });
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "failed") {
+      expect(result.error).toContain(key);
+      expect(result.error).toContain("upload-9");
+      expect(result.error).toMatch(/Could not confirm/);
+    }
+  });
+
+  it("does not start an upload after the lock is already lost", async () => {
+    const storage = createStorage();
+    const lock = createLock();
+    const runs = createRuns();
+    runs.runs.serverVersionNum = async () => {
+      lock.state.lose?.(new Error("socket closed"));
+      return 190000;
+    };
+    const result = await executeBackup({ ...input({}), storage: storage.storage, lock: lock.lock, runs: runs.runs });
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "failed") expect(result.error).toMatch(/lock was lost/);
+    expect(storage.uploaded).toEqual([]);
+  });
+
+  it("takes the lock, reconciles stale runs, then recomputes whether a backup is due", async () => {
+    const order: string[] = [];
+    const lock = createLock();
+    const runs = createRuns();
+    lock.lock.failStale = async () => {
+      order.push("stale");
+    };
+    const notDue = await executeBackup({
+      ...input({ trigger: "schedule" }),
+      lock: lock.lock,
+      runs: runs.runs,
+      loadSettings: async () => {
+        order.push("settings");
+        return { frequency: "daily", retention: 4 };
+      },
+      loadFacts: async () => {
+        order.push("facts");
+        return { lastSuccess: now, lastScheduledFailure: null };
+      },
+    });
+    expect(order).toEqual(["stale", "settings", "facts"]);
+    expect(notDue).toEqual({ outcome: "not-due" });
+    expect(runs.calls).not.toContain("start");
+    expect(lock.state.released).toBe(true);
+
+    const waiting = await executeBackup({
+      ...input({ trigger: "schedule" }),
+      loadSettings: async () => ({ frequency: "daily", retention: 4 }),
+      loadFacts: async () => ({ lastSuccess: new Date(now.getTime() - 48 * 60 * 60 * 1000), lastScheduledFailure: now }),
+    });
+    expect(waiting).toEqual({ outcome: "not-due" });
+
+    const due = await executeBackup({
+      ...input({ trigger: "schedule" }),
+      loadSettings: async () => ({ frequency: "daily", retention: 12 }),
+      loadFacts: async () => ({ lastSuccess: null, lastScheduledFailure: null }),
+    });
+    expect(due.outcome).toBe("success");
+  });
+
+  it("records a scheduled failure when the database URL cannot be represented", async () => {
+    const runs = createRuns();
+    const result = await runBackup({
+      trigger: "schedule",
+      now,
+      env: {
+        DATABASE_URL: "postgres://insights:pw@127.0.0.1/insights?sslmode=verify-ca",
+        BACKUP_S3_ENDPOINT: "https://acct.r2.cloudflarestorage.com",
+        BACKUP_S3_BUCKET: "backups",
+        BACKUP_S3_ACCESS_KEY_ID: "access-key-id",
+        BACKUP_S3_SECRET_ACCESS_KEY: "secret-access-key",
+      },
+      runs: runs.runs,
+      lock: createLock().lock,
+      storage: createStorage().storage,
+    });
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "failed") expect(result.error).toMatch(/CA file is required/);
+    expect(runs.finished[0]?.status).toBe("failed");
+    expect(runs.calls).toContain("start");
   });
 });

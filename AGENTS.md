@@ -55,4 +55,4 @@ Do not break these invariants:
   passes tests.
 - Schema changes stay additive, in `drizzle/`, and must not touch existing tables.
 - A backup failure must not take down the app, its health check or collection.
-- Retention deletes only object names that match this app's backup keys under its prefix. It does not use the history table. Each installation needs its own bucket or its own `BACKUP_S3_PREFIX`.
+- Retention deletes only object names that match this database's backup keys under its prefix (`<prefix>/<database-name>-<stamp>.dump`). It does not use the history table and it does not delete another database's files. Each installation needs its own bucket or its own `BACKUP_S3_PREFIX`.

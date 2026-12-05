@@ -14,21 +14,37 @@ import {
 } from "./logic";
 import type { RunStore } from "./run";
 
+const DB_OPERATION_TIMEOUT_MS = 15_000;
+
+async function withDeadline<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The database operation timed out.")), DB_OPERATION_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface BackupSettingsRow {
   frequency: Frequency;
   retention: number;
 }
 
 export async function ensureBackupSettings(): Promise<BackupSettingsRow> {
-  await db().insert(backupSettings).values({ id: 1 }).onConflictDoNothing();
-  const [row] = await db().select().from(backupSettings).where(eq(backupSettings.id, 1));
+  await withDeadline(db().insert(backupSettings).values({ id: 1 }).onConflictDoNothing());
+  const [row] = await withDeadline(db().select().from(backupSettings).where(eq(backupSettings.id, 1)));
   const frequency = isFrequency(row?.frequency) ? row.frequency : "monthly";
   const retention = parseRetention(row?.retention ?? 12) ?? 12;
   return { frequency, retention };
 }
 
 export async function backupScheduleFacts(): Promise<{ lastSuccess: Date | null; lastScheduledFailure: Date | null }> {
-  const [successes, failures] = await Promise.all([
+  const [successes, failures] = await withDeadline(Promise.all([
     db().select({ finishedAt: backupRuns.finishedAt }).from(backupRuns).where(eq(backupRuns.status, "success")).orderBy(desc(backupRuns.finishedAt)).limit(1),
     db()
       .select({ finishedAt: backupRuns.finishedAt })
@@ -36,49 +52,49 @@ export async function backupScheduleFacts(): Promise<{ lastSuccess: Date | null;
       .where(and(eq(backupRuns.status, "failed"), eq(backupRuns.trigger, "schedule")))
       .orderBy(desc(backupRuns.finishedAt))
       .limit(1),
-  ]);
+  ]));
   return { lastSuccess: successes[0]?.finishedAt ?? null, lastScheduledFailure: failures[0]?.finishedAt ?? null };
 }
 
 export async function updateBackupSettings(frequency: Frequency, retention: number): Promise<void> {
   const updatedAt = new Date();
-  await db()
+  await withDeadline(db()
     .insert(backupSettings)
     .values({ id: 1, frequency, retention, updatedAt })
-    .onConflictDoUpdate({ target: backupSettings.id, set: { frequency, retention, updatedAt } });
+    .onConflictDoUpdate({ target: backupSettings.id, set: { frequency, retention, updatedAt } }));
 }
 
 export function createRunStore(): RunStore {
   return {
     async failStale(now, timeoutMs) {
       const cutoff = new Date(now.getTime() - timeoutMs);
-      await db()
+      await withDeadline(db()
         .update(backupRuns)
-        .set({ status: "failed", error: "Interrupted before finishing", finishedAt: now })
-        .where(and(eq(backupRuns.status, "running"), lte(backupRuns.startedAt, cutoff)));
+        .set({ status: "failed", error: "interrupted", finishedAt: now })
+        .where(and(eq(backupRuns.status, "running"), lte(backupRuns.startedAt, cutoff))));
     },
     async hasFreshRunning(now, timeoutMs) {
       const cutoff = new Date(now.getTime() - timeoutMs);
-      const rows = await db()
+      const rows = await withDeadline(db()
         .select({ id: backupRuns.id })
         .from(backupRuns)
         .where(and(eq(backupRuns.status, "running"), gt(backupRuns.startedAt, cutoff)))
-        .limit(1);
+        .limit(1));
       return rows.length > 0;
     },
     async serverVersionNum() {
-      const result = await pool().query<{ version: string }>("select current_setting('server_version_num') as version");
+      const result = await withDeadline(pool().query<{ version: string }>("select current_setting('server_version_num') as version"));
       const version = Number(result.rows[0]?.version);
       if (!Number.isInteger(version)) throw new Error("Could not read the PostgreSQL server version.");
       return version;
     },
     async start(trigger: BackupTrigger, now: Date) {
-      const [row] = await db().insert(backupRuns).values({ status: "running", trigger, startedAt: now }).returning({ id: backupRuns.id });
+      const [row] = await withDeadline(db().insert(backupRuns).values({ status: "running", trigger, startedAt: now }).returning({ id: backupRuns.id }));
       if (!row) throw new Error("Could not record the backup.");
       return row.id;
     },
     async finish(id, patch) {
-      await db()
+      await withDeadline(db()
         .update(backupRuns)
         .set({
           status: patch.status,
@@ -88,7 +104,7 @@ export function createRunStore(): RunStore {
           sizeBytes: patch.sizeBytes ?? null,
           finishedAt: patch.finishedAt,
         })
-        .where(eq(backupRuns.id, id));
+        .where(eq(backupRuns.id, id)));
     },
   };
 }
@@ -119,7 +135,7 @@ export interface BackupView {
 export async function loadBackupView(env: Record<string, string | undefined> = process.env): Promise<BackupView> {
   const settings = await ensureBackupSettings();
   const config = readStorageConfig(env, DEFAULT_BACKUP_PREFIX);
-  const [successes, failures, history] = await Promise.all([
+  const [successes, failures, history] = await withDeadline(Promise.all([
     db()
       .select({ finishedAt: backupRuns.finishedAt, sizeBytes: backupRuns.sizeBytes })
       .from(backupRuns)
@@ -146,7 +162,7 @@ export async function loadBackupView(env: Record<string, string | undefined> = p
       .from(backupRuns)
       .orderBy(desc(backupRuns.startedAt))
       .limit(10),
-  ]);
+  ]));
   const lastSuccess = successes[0]?.finishedAt ? { finishedAt: successes[0].finishedAt, sizeBytes: successes[0].sizeBytes } : null;
   const lastFailure = failures[0]?.finishedAt ? { finishedAt: failures[0].finishedAt, error: failures[0].error } : null;
   const now = new Date();
@@ -158,12 +174,12 @@ export async function loadBackupView(env: Record<string, string | undefined> = p
     now,
   };
   // The failure shown beside the setting is the latest failed run of either trigger.
-  const [anyFailure] = await db()
+  const [anyFailure] = await withDeadline(db()
     .select({ finishedAt: backupRuns.finishedAt, error: backupRuns.error })
     .from(backupRuns)
     .where(eq(backupRuns.status, "failed"))
     .orderBy(desc(backupRuns.finishedAt))
-    .limit(1);
+    .limit(1));
   return {
     ...settings,
     storageConfigured: config.configured,

@@ -1,18 +1,21 @@
 import { PassThrough, Readable } from "node:stream";
 import {
   backupObjectKey,
+  isBackupDue,
   parsePgDumpVersionNum,
+  providerSafeMessage,
   selectKeysToDelete,
   tailError,
   versionProblem,
   type BackupTrigger,
+  type Frequency,
   type StorageConfig,
 } from "./logic";
 import type { DumpExit, DumpHandle } from "./pgdump";
 
 export interface BackupStorage {
-  upload(key: string, body: Readable, signal: AbortSignal): Promise<void>;
-  head(key: string, signal?: AbortSignal): Promise<{ size: number } | null>;
+  upload(key: string, body: Readable, signal: AbortSignal, options?: { conditional?: boolean; runId?: number }): Promise<void>;
+  head(key: string, signal?: AbortSignal): Promise<{ size: number; runId: string | null } | null>;
   list(prefix: string, signal?: AbortSignal): Promise<string[]>;
   remove(key: string, signal?: AbortSignal): Promise<void>;
 }
@@ -35,12 +38,30 @@ export interface RunStore {
   ): Promise<void>;
 }
 
+export interface SuccessRecord {
+  id: number;
+  objectKey: string;
+  sizeBytes: number;
+  warning: string | null;
+  finishedAt: Date;
+}
+
 export interface BackupLock {
   tryAcquire(): Promise<boolean>;
-  /** True only when the session that acquired the lock still holds it. */
+  /**
+   * True only when this session's pg_locks row shows the advisory lock.
+   * A query error is thrown. It is not reported as "not held".
+   */
   stillHeld(): Promise<boolean>;
+  /**
+   * Confirms ownership and writes the success row on that same session.
+   * Returns false when the lock is not held. Throws when the check or the write fails.
+   */
+  recordSuccess(patch: SuccessRecord): Promise<boolean>;
+  /** Marks crashed runs failed on the connection that holds the lock. */
+  failStale(now: Date, timeoutMs: number): Promise<void>;
   release(): Promise<void>;
-  /** Fires when the connection holding the lock dies, including a failed keepalive. */
+  /** Fires when the connection holding the lock dies, including a closed socket or a failed keepalive. */
   onLost?(handler: (error: Error) => void): void;
 }
 
@@ -48,6 +69,7 @@ export type SpawnDump = (args: string[], env: NodeJS.ProcessEnv) => DumpHandle;
 
 export type BackupOutcome =
   | { outcome: "already-running" }
+  | { outcome: "not-due" }
   | { outcome: "success"; objectKey: string; sizeBytes: number; warning?: string }
   | { outcome: "failed"; error: string };
 
@@ -64,53 +86,78 @@ export interface ExecuteInput {
   storage: BackupStorage;
   lock: BackupLock;
   runs: RunStore;
+  /** Read after the lock is held and stale runs are reconciled. */
+  loadSettings?: () => Promise<{ frequency: Frequency; retention: number }>;
+  /** Scheduled runs recompute due status from this, under the lock, after reconciliation. */
+  loadFacts?: () => Promise<{ lastSuccess: Date | null; lastScheduledFailure: Date | null }>;
 }
 
 const VERSION_TIMEOUT_MS = 15_000;
-/** How long a failed upload may take to reject before a partial object is deleted. Bounded by the run deadline. */
+/** How long a failed upload may take to reject before cleanup starts. Independent of an already-expired run deadline. */
 const UPLOAD_SETTLE_GRACE_MS = 30_000;
+const CLEANUP_DEADLINE_MS = 15_000;
+const OPERATION_DEADLINE_MS = 60_000;
 const KEY_ATTEMPTS = 60;
 
+function flag(error: unknown, name: string): boolean {
+  return Boolean(error && typeof error === "object" && (error as Record<string, unknown>)[name]);
+}
+
 function objectMayExist(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && (error as { objectMayExist?: boolean }).objectMayExist);
+  return flag(error, "objectMayExist");
 }
 
-async function waitForUpload(task: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  await Promise.race([
-    task.then(
-      () => undefined,
-      () => undefined,
-    ),
-    new Promise<void>((resolve) => {
-      onAbort = () => resolve();
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-      timer = setTimeout(resolve, UPLOAD_SETTLE_GRACE_MS);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
-  if (onAbort) signal.removeEventListener("abort", onAbort);
-  void task.catch(() => undefined);
+function uploadIdOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const value = (error as { uploadId?: unknown }).uploadId;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-async function removeAndConfirm(storage: BackupStorage, key: string, signal: AbortSignal): Promise<string | null> {
+function operationSignal(parent: AbortSignal, ms = OPERATION_DEADLINE_MS): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  if (parent.aborted) return parent;
+  return AbortSignal.any([parent, timeout]);
+}
+
+/**
+ * Deletes the key only when its metadata says this run created it.
+ * A missing object is checked twice. An unanswered check names the key and upload id.
+ */
+async function removeAndConfirm(storage: BackupStorage, key: string, runId: number, uploadId?: string): Promise<string | null> {
+  const signal = AbortSignal.timeout(CLEANUP_DEADLINE_MS);
+  const unconfirmed = () =>
+    uploadId ? `Could not confirm that ${key} was removed (upload ${uploadId}).` : `Could not confirm that ${key} was removed.`;
+  const ownedByUs = (found: { runId: string | null }) => found.runId === String(runId);
+  let found: { size: number; runId: string | null } | null;
+  try {
+    found = await storage.head(key, signal);
+  } catch {
+    return unconfirmed();
+  }
+  if (signal.aborted) return unconfirmed();
+  if (!found) {
+    try {
+      const again = await storage.head(key, signal);
+      if (!again) return null;
+      found = again;
+    } catch {
+      return unconfirmed();
+    }
+  }
+  if (!ownedByUs(found)) return `Left ${key} in place because it was not created by this run.`;
   try {
     await storage.remove(key, signal);
   } catch {
-    // A failed upload may not have created an object. Confirmation reports anything left behind.
+    // The following head decides whether the object is gone.
   }
-  if (signal.aborted) return null;
+  if (signal.aborted) return unconfirmed();
   try {
     const left = await storage.head(key, signal);
     if (!left) return null;
-    return "A partial backup object is still in storage.";
+    if (!ownedByUs(left)) return `Left ${key} in place because it was not created by this run.`;
+    return `A partial backup object is still in storage: ${key}`;
   } catch {
-    return null;
+    return unconfirmed();
   }
 }
 
@@ -149,7 +196,7 @@ async function readClientVersion(
 
 function dumpFailureMessage(exit: DumpExit, stderr: string): string | null {
   if (!exit.error && exit.code === 0) return null;
-  if (exit.error?.code === "ENOENT") return "pg_dump is not available.";
+  if (exit.error?.code === "ENOENT") return "client-missing";
   if (exit.error) return `pg_dump failed to start. ${exit.error.message}`;
   const detail = stderr.trim();
   const code = exit.code ?? "unknown";
@@ -166,7 +213,9 @@ async function dumpAndUpload(
   signal: AbortSignal,
   stoppers: Set<(error: Error) => void>,
   lockLost: () => Error | null,
-): Promise<{ ok: true } | { ok: false; error: string; mayExist: boolean }> {
+  conditional: boolean,
+  runId: number,
+): Promise<{ ok: true } | { ok: false; error: string; mayExist: boolean; keyTaken?: boolean; conditionalUnsupported?: boolean; uploadId?: string }> {
   const abort = new AbortController();
   const onParentAbort = () => abort.abort();
   if (signal.aborted) abort.abort();
@@ -210,7 +259,7 @@ async function dumpAndUpload(
   if (signal.aborted) onAbort();
   else signal.addEventListener("abort", onAbort);
 
-  const uploadTask = input.storage.upload(key, body, abort.signal).then(
+  const uploadTask = input.storage.upload(key, body, abort.signal, { conditional, runId }).then(
     () => {
       mayExist = true;
     },
@@ -245,12 +294,38 @@ async function dumpAndUpload(
     });
   });
 
+  let grace: ReturnType<typeof setTimeout> | undefined;
   try {
-    const uploaded = await Promise.allSettled([uploadTask, exitTask, stderrTask]);
-    const uploadResult = uploaded[0];
-    const exitResult = uploaded[1];
+    const settled = await Promise.race([
+      Promise.allSettled([uploadTask, exitTask, stderrTask]).then((results) => ({ kind: "done" as const, results })),
+      new Promise<{ kind: "grace" }>((resolve) => {
+        grace = setTimeout(() => resolve({ kind: "grace" }), UPLOAD_SETTLE_GRACE_MS);
+      }),
+    ]);
+    if (settled.kind === "grace") {
+      mayExist = true;
+      void uploadTask.catch(() => undefined);
+      const failure = signal.aborted
+        ? `Backup timed out after ${Math.round(input.timeoutMs / 60_000)} minutes.`
+        : "Upload failed. The storage request did not finish.";
+      return { ok: false, error: failure, mayExist };
+    }
+    const uploadResult = settled.results[0];
+    const exitResult = settled.results[1];
     const exit = exitResult?.status === "fulfilled" ? exitResult.value : null;
     const lost = lockLost();
+    const reason = uploadResult?.status === "rejected" ? uploadResult.reason : undefined;
+    const uploadId = uploadIdOf(reason);
+    if (flag(reason, "keyTaken")) return { ok: false, error: "An object with this backup key already exists.", mayExist: false, keyTaken: true, uploadId };
+    if (flag(reason, "conditionalUnsupported")) {
+      return {
+        ok: false,
+        error: "This store does not support conditional object creation.",
+        mayExist: objectMayExist(reason),
+        conditionalUnsupported: true,
+        uploadId,
+      };
+    }
 
     let failure: string | null = null;
     if (lost || stopReason === "lock") failure = "The database connection holding the backup lock was lost.";
@@ -258,39 +333,25 @@ async function dumpAndUpload(
     else if (stopReason === "dump" || (stopReason === null && exit && (exit.error || exit.code !== 0))) {
       failure = (exit && dumpFailureMessage(exit, stderr)) || "pg_dump failed.";
     } else if (stopReason === "upload" || !uploadResult || uploadResult.status === "rejected") {
-      const reason = uploadResult?.status === "rejected" ? uploadResult.reason : "Upload failed.";
-      const message = reason instanceof Error ? reason.message : "Upload failed.";
+      const message = providerSafeMessage(reason, "The storage service rejected the request.");
       failure = `Upload failed. ${message}`;
     } else if (!exit) failure = "pg_dump failed to start.";
 
-    if (failure) {
-      await waitForUpload(uploadTask, signal);
-      return { ok: false, error: failure, mayExist };
-    }
+    if (failure) return { ok: false, error: failure, mayExist: mayExist || objectMayExist(reason), uploadId };
     return { ok: true };
   } finally {
+    if (grace) clearTimeout(grace);
+
     signal.removeEventListener("abort", onAbort);
     signal.removeEventListener("abort", onParentAbort);
     stoppers.delete(stop);
   }
 }
 
-async function chooseFreeKey(input: ExecuteInput, signal: AbortSignal): Promise<string> {
-  let when = input.now;
-  for (let attempt = 0; attempt < KEY_ATTEMPTS; attempt += 1) {
-    if (signal.aborted) throw new Error("Backup timed out.");
-    const key = backupObjectKey(input.config.prefix, input.databaseName, when);
-    const existing = await input.storage.head(key, signal);
-    if (!existing) return key;
-    when = new Date(when.getTime() + 1000);
-  }
-  throw new Error("A backup object already exists for this second, and the next minute is taken too.");
-}
-
 /**
  * One backup: advisory lock, version check, streamed pg_dump upload, then retention.
  * Callers catch anything this throws. A second caller while the lock is held gets "already-running".
- * The same deadline bounds the dump, the upload, verification and cleanup.
+ * Storage and database calls use their own deadlines. Cleanup uses a fresh one.
  */
 export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome> {
   let acquired = false;
@@ -313,15 +374,6 @@ export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome>
 
   const timeoutMessage = () => `Backup timed out after ${Math.round(input.timeoutMs / 60_000)} minutes.`;
 
-  async function stillHeld(): Promise<boolean> {
-    if (lockFailure) return false;
-    try {
-      return await input.lock.stillHeld();
-    } catch {
-      return false;
-    }
-  }
-
   async function recordFailure(message: string): Promise<BackupOutcome> {
     const error = tailError(message, input.secrets);
     try {
@@ -342,8 +394,20 @@ export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome>
     }
     if (!acquired) return { outcome: "already-running" };
 
+    let retention = input.retention;
     try {
-      await input.runs.failStale(input.now, input.timeoutMs);
+      await input.lock.failStale(input.now, input.timeoutMs);
+      if (input.loadSettings) {
+        const settings = await input.loadSettings();
+        retention = settings.retention;
+        if (input.trigger === "schedule") {
+          const facts = await input.loadFacts?.();
+          if (!facts) throw new Error("The backup schedule could not be read.");
+          if (!isBackupDue({ frequency: settings.frequency, storageConfigured: true, ...facts, now: input.now })) {
+            return { outcome: "not-due" };
+          }
+        }
+      }
       if (await input.runs.hasFreshRunning(input.now, input.timeoutMs)) return { outcome: "already-running" };
       runId = await input.runs.start(input.trigger, input.now);
     } catch (error) {
@@ -374,33 +438,64 @@ export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome>
     const problem = versionProblem(client.versionNum, serverVersionNum, client.missing);
     if (problem) return await recordFailure(problem);
 
-    let key: string;
+    const startedId = runId;
+    let key = "";
+    let dumped: Awaited<ReturnType<typeof dumpAndUpload>> | null = null;
+    let conditional = true;
+    let when = input.now;
     try {
-      key = await chooseFreeKey(input, deadline.signal);
+      for (let attempt = 0; attempt < KEY_ATTEMPTS; attempt += 1) {
+        if (lockFailure) break;
+        if (deadline.signal.aborted) throw new Error("Backup timed out.");
+        key = backupObjectKey(input.config.prefix, input.databaseName, when);
+        const existing = await input.storage.head(key, operationSignal(deadline.signal));
+        if (existing) {
+          when = new Date(when.getTime() + 1000);
+          continue;
+        }
+        // A HeadObject miss is not a claim. Do not upload once the lock is already gone.
+        if (lockFailure) break;
+        dumped = await dumpAndUpload(input, key, deadline.signal, stoppers, () => lockFailure, conditional, startedId);
+        if (dumped.ok || (!dumped.keyTaken && !(dumped.conditionalUnsupported && conditional && !dumped.mayExist))) break;
+        if (!dumped.ok && dumped.conditionalUnsupported && conditional && !dumped.mayExist) conditional = false;
+        else when = new Date(when.getTime() + 1000);
+        dumped = null;
+      }
+      if (lockFailure) {
+        const uploadId = dumped && !dumped.ok ? dumped.uploadId : undefined;
+        const extra = dumped && !dumped.ok && dumped.mayExist ? await removeAndConfirm(input.storage, key, startedId, uploadId) : null;
+        const error = extra
+          ? `The database connection holding the backup lock was lost. ${extra}`
+          : "The database connection holding the backup lock was lost.";
+        return await recordFailure(error);
+      }
+      if (!dumped) throw new Error("A backup object already exists for this second, and the next minute is taken too.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not choose a backup object key.";
       return await recordFailure(timedOut || deadline.signal.aborted ? timeoutMessage() : message);
     }
 
-    const dumped = await dumpAndUpload(input, key, deadline.signal, stoppers, () => lockFailure);
     if (!dumped.ok) {
-      const extra = dumped.mayExist && !verifiedKey ? await removeAndConfirm(input.storage, key, deadline.signal) : null;
+      const extra = dumped.mayExist && !verifiedKey ? await removeAndConfirm(input.storage, key, startedId, dumped.uploadId) : null;
       const error = extra ? `${dumped.error} ${extra}` : dumped.error;
       return await recordFailure(error);
     }
 
-    let head: { size: number } | null;
+    let head: { size: number; runId: string | null } | null;
     try {
-      head = await input.storage.head(key, deadline.signal);
+      head = await input.storage.head(key, operationSignal(deadline.signal));
     } catch (error) {
       if (timedOut || deadline.signal.aborted) {
         return await recordFailure(`${timeoutMessage()} The stored backup was kept.`);
       }
-      const message = error instanceof Error ? error.message : "The backup could not be verified.";
+      const message = providerSafeMessage(error, "The storage service rejected the request.");
       return await recordFailure(`The backup upload finished but could not be verified. The object was kept. ${message}`);
     }
+    if (head && head.runId !== String(startedId)) {
+      return await recordFailure(`Left ${key} in place because it was not created by this run.`);
+    }
     if (!head || head.size <= 0) {
-      const extra = await removeAndConfirm(input.storage, key, deadline.signal);
+      const extra = await removeAndConfirm(input.storage, key, startedId);
       const error = extra ? `The uploaded backup was empty. ${extra}` : "The uploaded backup was empty.";
       return await recordFailure(error);
     }
@@ -408,43 +503,41 @@ export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome>
     // Verified. No later failure may delete this object.
     verifiedKey = key;
     if (timedOut || deadline.signal.aborted) return await recordFailure(`${timeoutMessage()} The stored backup was kept.`);
-    if (lockFailure || !(await stillHeld())) {
-      return await recordFailure("The database connection holding the backup lock was lost. The stored backup was kept.");
-    }
 
     const finishedAt = new Date();
+    let recorded = false;
     try {
-      await input.runs.finish(runId, {
-        status: "success",
+      recorded = await input.lock.recordSuccess({
+        id: runId,
         objectKey: key,
         sizeBytes: head.size,
         warning: null,
         finishedAt,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "The result could not be recorded.";
-      try {
-        await input.runs.finish(runId, {
-          status: "failed",
-          error: tailError(`The backup was stored but the result could not be recorded. The object was kept. ${message}`, input.secrets),
-          objectKey: key,
-          sizeBytes: head.size,
-          finishedAt: new Date(),
-        });
-      } catch {
-        // The object is already verified and must stay.
-      }
-      return {
-        outcome: "failed",
-        error: tailError(`The backup was stored but the result could not be recorded. The object was kept. ${message}`, input.secrets),
-      };
+      const detail = error instanceof Error ? error.message : "The lock ownership check failed.";
+      const lead = detail.includes("ownership could not be confirmed") ? detail : `Backup lock ownership could not be confirmed. ${detail}`;
+      return await recordFailure(`${lead} The stored backup was kept.`);
+    }
+    if (!recorded) {
+      return await recordFailure("The database connection holding the backup lock was lost. The stored backup was kept.");
     }
 
-    const skipRetention = timedOut || deadline.signal.aborted || lockFailure || !(await stillHeld());
-    if (skipRetention) {
-      const warning = timedOut || deadline.signal.aborted
-        ? "Retention was skipped because the backup deadline passed."
-        : "Retention was skipped because the backup lock was no longer held.";
+    let ownership: "held" | "lost" | "unknown" = "held";
+    if (timedOut || deadline.signal.aborted || lockFailure) ownership = "lost";
+    else {
+      try {
+        ownership = (await input.lock.stillHeld()) ? "held" : "lost";
+      } catch {
+        ownership = "unknown";
+      }
+    }
+    if (ownership !== "held") {
+      const warning = ownership === "unknown"
+        ? "Retention was skipped because the lock ownership check failed."
+        : timedOut || deadline.signal.aborted
+          ? "Retention was skipped because the backup deadline passed."
+          : "Retention was skipped because the backup lock was no longer held.";
       try {
         await input.runs.finish(runId, {
           status: "success",
@@ -454,17 +547,17 @@ export async function executeBackup(input: ExecuteInput): Promise<BackupOutcome>
           finishedAt: new Date(),
         });
       } catch {
-        // The success row is already stored.
+        // The success row is already stored on the lock session.
       }
       return { outcome: "success", objectKey: key, sizeBytes: head.size, warning };
     }
 
     let warning: string | null = null;
     try {
-      const keys = await input.storage.list(input.config.prefix, deadline.signal);
-      for (const old of selectKeysToDelete(keys, input.retention, input.config.prefix)) {
+      const keys = await input.storage.list(input.config.prefix, operationSignal(deadline.signal));
+      for (const old of selectKeysToDelete(keys, retention, input.config.prefix, input.databaseName)) {
         if (old === key) continue;
-        await input.storage.remove(old, deadline.signal);
+        await input.storage.remove(old, operationSignal(deadline.signal));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "unknown error";

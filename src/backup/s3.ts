@@ -6,28 +6,111 @@ import {
   DeleteObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
+  UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { StorageConfig } from "./logic";
+import { isProviderError } from "./logic";
 import type { BackupStorage } from "./run";
 
+const DEFAULT_PART_SIZE = 8 * 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_ABORT_TIMEOUT_MS = 10_000;
+
+export interface S3StorageOptions {
+  partSize?: number;
+  requestTimeoutMs?: number;
+  abortTimeoutMs?: number;
+}
+
+export class BackupKeyTakenError extends Error {
+  readonly keyTaken = true;
+  readonly objectMayExist = false;
+  constructor() {
+    super("An object with this backup key already exists.");
+    this.name = "BackupKeyTakenError";
+  }
+}
+
+export class ConditionalWriteUnsupportedError extends Error {
+  readonly conditionalUnsupported = true;
+  readonly objectMayExist = false;
+  constructor() {
+    super("This store does not support conditional object creation.");
+    this.name = "ConditionalWriteUnsupportedError";
+  }
+}
+
+function statusOf(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  return (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+}
+
+function nameOf(error: unknown): string {
+  if (!error || typeof error !== "object" || !("name" in error)) return "";
+  return String((error as { name?: string }).name ?? "");
+}
+
 function isMissing(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const name = (error as { name?: string }).name;
-  const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-  return name === "NotFound" || name === "NoSuchKey" || name === "NoSuchUpload" || status === 404;
+  const name = nameOf(error);
+  return name === "NotFound" || name === "NoSuchKey" || name === "NoSuchUpload" || statusOf(error) === 404;
+}
+
+function isPrecondition(error: unknown): boolean {
+  return statusOf(error) === 412 || nameOf(error) === "PreconditionFailed";
+}
+
+function isConditionalUnsupported(error: unknown): boolean {
+  const status = statusOf(error);
+  const name = nameOf(error);
+  if (status === 501 || name === "NotImplemented") return true;
+  const message = error instanceof Error ? error.message : "";
+  return (status === 400 || status === 501) && /If-None-Match|NotImplemented|not implemented/i.test(message);
+}
+
+/** A response that proves the write was rejected and did not store an object. */
+function isDefinitiveRejection(error: unknown): boolean {
+  const status = statusOf(error);
+  if (status === undefined) return false;
+  if (status === 408 || status === 412 || status === 429 || status >= 500) return false;
+  return status >= 400 && status < 500;
+}
+
+function isWriteCommand(command: unknown): boolean {
+  return command instanceof PutObjectCommand || command instanceof UploadPartCommand || command instanceof CompleteMultipartUploadCommand;
+}
+
+function requestSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!parent) return timeout;
+  if (parent.aborted) return parent;
+  return AbortSignal.any([parent, timeout]);
+}
+
+function safeUploadError(error: unknown, objectMayExist: boolean, uploadId?: string): Error {
+  const extras = { objectMayExist, ...(uploadId ? { uploadId } : {}) };
+  if (error instanceof BackupKeyTakenError || error instanceof ConditionalWriteUnsupportedError) return Object.assign(error, extras);
+  const message = isProviderError(error) ? "The storage service rejected the request." : error instanceof Error && error.message.trim() ? error.message : "Upload failed.";
+  const wrapped = error instanceof Error && !isProviderError(error) ? error : new Error(message);
+  if (isProviderError(error)) wrapped.message = message;
+  return Object.assign(wrapped, extras);
 }
 
 /**
  * Uploads only to the configured backup bucket. Path-style addressing keeps the endpoint the
  * operator set, which is what R2 and other S3-compatible stores expect.
+ * Each request has its own deadline. A PUT or completion whose outcome is unknown may have stored the object.
  */
-export function createS3Storage(config: StorageConfig): BackupStorage {
+export function createS3Storage(config: StorageConfig, options: S3StorageOptions = {}): BackupStorage {
   if (!config.configured || !config.endpoint || !config.bucket || !config.accessKeyId || !config.secretAccessKey) {
     throw new Error("Storage is not configured.");
   }
   const bucket = config.bucket;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const abortTimeoutMs = options.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
+  const partSize = options.partSize ?? DEFAULT_PART_SIZE;
   const client = new S3Client({
     region: config.region,
     endpoint: config.endpoint,
@@ -37,27 +120,80 @@ export function createS3Storage(config: StorageConfig): BackupStorage {
     responseChecksumValidation: "WHEN_REQUIRED",
   });
 
+  const send = (command: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> =>
+    (client.send as (command: unknown, options?: { abortSignal?: AbortSignal }) => Promise<Record<string, unknown>>)(
+      command,
+      { abortSignal: requestSignal(signal, requestTimeoutMs) },
+    );
+
   return {
-    async upload(key: string, body: Readable, signal: AbortSignal): Promise<void> {
+    async upload(key: string, body: Readable, signal: AbortSignal, uploadOptions?: { conditional?: boolean; runId?: number }): Promise<void> {
+      const conditional = uploadOptions?.conditional !== false;
+      const runId = uploadOptions?.runId;
       let uploadId: string | undefined;
       let objectMayExist = false;
+      let putDispatched = false;
+      let completeDispatched = false;
       const original = client.send.bind(client);
-      client.send = (async (command: Parameters<S3Client["send"]>[0], options?: Parameters<S3Client["send"]>[1]) => {
-        const result = await original(command, options);
-        const createdId = (result as { UploadId?: string }).UploadId;
-        if (command instanceof CreateMultipartUploadCommand && createdId) {
-          uploadId = createdId;
-          objectMayExist = true;
+
+      const abortMultipart = async () => {
+        if (!uploadId) return;
+        const abortSignal = AbortSignal.timeout(abortTimeoutMs);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            original(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }), { abortSignal }),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(Object.assign(new Error("The storage abort timed out."), { name: "TimeoutError" })), abortTimeoutMs);
+            }),
+          ]);
+          if (!putDispatched && !completeDispatched) objectMayExist = false;
+        } catch (abortError) {
+          if (!isMissing(abortError)) objectMayExist = true;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-        if (command instanceof CompleteMultipartUploadCommand) objectMayExist = true;
-        return result;
+      };
+
+      client.send = (async (command: Parameters<S3Client["send"]>[0], sendOptions?: Parameters<S3Client["send"]>[1]) => {
+        const writing = isWriteCommand(command);
+        const completing = command instanceof CompleteMultipartUploadCommand;
+        const putting = command instanceof PutObjectCommand;
+        if (putting) putDispatched = true;
+        if (completing) completeDispatched = true;
+        const abortSignal = requestSignal((sendOptions?.abortSignal as AbortSignal | undefined) ?? signal, requestTimeoutMs);
+        try {
+          const result = await original(command, { ...sendOptions, abortSignal });
+          const createdId = (result as { UploadId?: string }).UploadId;
+          if (command instanceof CreateMultipartUploadCommand && createdId) uploadId = createdId;
+          if (writing) objectMayExist = true;
+          return result;
+        } catch (error) {
+          if (conditional && isPrecondition(error)) {
+            objectMayExist = false;
+            throw new BackupKeyTakenError();
+          }
+          if (conditional && isConditionalUnsupported(error)) {
+            objectMayExist = false;
+            throw new ConditionalWriteUnsupportedError();
+          }
+          // A PUT or completion that timed out, aborted, or never answered may still have been stored.
+          if (writing && !isDefinitiveRejection(error)) objectMayExist = true;
+          throw error;
+        }
       }) as typeof client.send;
 
       const upload = new Upload({
         client,
-        params: { Bucket: bucket, Key: key, Body: body },
+        params: {
+          Bucket: bucket,
+          Key: key,
+          Body: body,
+          ...(runId != null ? { Metadata: { "backup-run-id": String(runId) } } : {}),
+          ...(conditional ? { IfNoneMatch: "*" } : {}),
+        },
         queueSize: 4,
-        partSize: 8 * 1024 * 1024,
+        partSize,
         leavePartsOnError: false,
       });
       const abortUpload = () => {
@@ -71,26 +207,24 @@ export function createS3Storage(config: StorageConfig): BackupStorage {
         signal.addEventListener("abort", abortUpload, { once: true });
         await upload.done();
       } catch (error) {
-        // CompleteMultipartUpload can fail after parts exist. Abort that upload id explicitly.
-        if (uploadId) {
-          try {
-            await original(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
-          } catch (abortError) {
-            if (!isMissing(abortError)) objectMayExist = true;
-          }
-        }
-        const wrapped = error instanceof Error ? error : new Error("Upload failed.");
-        throw Object.assign(wrapped, { objectMayExist });
+        // A dispatched PUT, part, or completion that was aborted or timed out may already be stored.
+        // A precondition failure or a store that rejected the conditional header did not create one.
+        const settledWrite = error instanceof BackupKeyTakenError || error instanceof ConditionalWriteUnsupportedError;
+        if (!settledWrite && (putDispatched || completeDispatched || uploadId) && !isDefinitiveRejection(error)) objectMayExist = true;
+        await abortMultipart();
+        throw safeUploadError(error, objectMayExist, uploadId);
       } finally {
         client.send = original as typeof client.send;
         signal.removeEventListener("abort", abortUpload);
       }
     },
 
-    async head(key: string, signal?: AbortSignal): Promise<{ size: number } | null> {
+    async head(key: string, signal?: AbortSignal): Promise<{ size: number; runId: string | null } | null> {
       try {
-        const result = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal });
-        return { size: result.ContentLength ?? 0 };
+        const result = await send(new HeadObjectCommand({ Bucket: bucket, Key: key }), signal);
+        const metadata = result.Metadata;
+        const runId = metadata && typeof metadata === "object" && "backup-run-id" in metadata ? String((metadata as { "backup-run-id"?: string })["backup-run-id"] ?? "") : "";
+        return { size: typeof result.ContentLength === "number" ? result.ContentLength : 0, runId: runId || null };
       } catch (error) {
         if (signal?.aborted) throw error;
         if (isMissing(error)) return null;
@@ -103,11 +237,11 @@ export function createS3Storage(config: StorageConfig): BackupStorage {
       let token: string | undefined;
       const listed = prefix.endsWith("/") ? prefix : `${prefix}/`;
       do {
-        const page = await client.send(new ListObjectsV2Command({
+        const page = await send(new ListObjectsV2Command({
           Bucket: bucket,
           Prefix: listed,
           ContinuationToken: token,
-        }), { abortSignal: signal });
+        }), signal) as { Contents?: Array<{ Key?: string }>; IsTruncated?: boolean; NextContinuationToken?: string | undefined };
         for (const item of page.Contents ?? []) if (item.Key) keys.push(item.Key);
         token = page.IsTruncated ? page.NextContinuationToken : undefined;
       } while (token);
@@ -116,7 +250,7 @@ export function createS3Storage(config: StorageConfig): BackupStorage {
 
     async remove(key: string, signal?: AbortSignal): Promise<void> {
       try {
-        await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal });
+        await send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), signal);
       } catch (error) {
         if (signal?.aborted) throw error;
         if (isMissing(error)) return;

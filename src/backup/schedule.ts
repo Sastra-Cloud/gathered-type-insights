@@ -1,4 +1,4 @@
-import { BACKUP_CHECK_INTERVAL_MS, BACKUP_INITIAL_DELAY_MS, tailError } from "./logic";
+import { BACKUP_CHECK_INTERVAL_MS, BACKUP_INITIAL_DELAY_MS, configuredSecrets, tailError } from "./logic";
 import { runScheduledBackup } from "./service";
 
 const globalForBackup = globalThis as unknown as { insightsBackupTimer?: ReturnType<typeof setTimeout> };
@@ -22,7 +22,7 @@ export function startBackupSchedule(options?: { run?: () => Promise<void>; inter
     globalForBackup.insightsBackupTimer = setTimeout(() => {
       void run().catch((error: unknown) => {
         const message = error instanceof Error ? error.message : "unknown error";
-        console.error(`[backup] scheduled check failed: ${tailError(message, [])}`);
+        console.error(`[backup] scheduled check failed: ${tailError(message, configuredSecrets(process.env))}`);
       });
       arm(intervalMs);
     }, delay);

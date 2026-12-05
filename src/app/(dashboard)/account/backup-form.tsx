@@ -51,7 +51,7 @@ export function BackupSettingsForm({ frequency, retention }: { frequency: string
       <Field name="retention">
         <FieldLabel>{msg("Copies to keep")}</FieldLabel>
         <Input type="number" required min={1} max={365} step={1} defaultValue={String(retention)} />
-        <FieldDescription>{msg("From 1 to 365. After a successful backup, older files named as backups under this prefix are deleted.")}</FieldDescription>
+        <FieldDescription>{msg("From 1 to 365. After a successful backup, older files for this database under the prefix are deleted. Files for another database are left alone.")}</FieldDescription>
       </Field>
       <Notice state={state} />
       <Button type="submit" disabled={pending} className="h-9 self-start">

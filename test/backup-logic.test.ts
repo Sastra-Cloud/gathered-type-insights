@@ -1,10 +1,16 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { spawnPgDump } from "@/backup/pgdump";
 import {
   BACKUP_FAILURE_WAIT_MS,
   BACKUP_TIMEOUT_MS,
   DEFAULT_BACKUP_PREFIX,
   addCalendarMonths,
   backupObjectKey,
+  backupReasonEnglish,
+  configuredSecrets,
   dueAt,
   formatPgVersion,
   isBackupDue,
@@ -13,6 +19,7 @@ import {
   parsePgDumpVersionNum,
   parseRetention,
   pgEnvFromDatabaseUrl,
+  providerSafeMessage,
   readStorageConfig,
   redactSecrets,
   selectKeysToDelete,
@@ -78,11 +85,19 @@ describe("backup objects", () => {
       "gathered-type-insights-old/insights-20260101T000000Z.dump",
       "other/insights-20260101T000000Z.dump",
     ];
-    expect(selectKeysToDelete(keys, 2, "gathered-type-insights")).toEqual(["gathered-type-insights/insights-20260101T000000Z.dump"]);
-    expect(selectKeysToDelete(keys, 12, "gathered-type-insights")).toEqual([]);
-    expect(selectKeysToDelete(keys, 1, "gathered-type-insights")).toEqual([
+    expect(selectKeysToDelete(keys, 2, "gathered-type-insights", "insights")).toEqual(["gathered-type-insights/insights-20260101T000000Z.dump"]);
+    expect(selectKeysToDelete(keys, 12, "gathered-type-insights", "insights")).toEqual([]);
+    expect(selectKeysToDelete(keys, 1, "gathered-type-insights", "insights")).toEqual([
       "gathered-type-insights/insights-20260101T000000Z.dump",
       "gathered-type-insights/insights-20260201T000000Z.dump",
+    ]);
+    const mixed = [
+      "gathered-type-insights/reviewdb-20261205T030405Z.dump",
+      "gathered-type-insights/other-20260101T000000Z.dump",
+    ];
+    expect(selectKeysToDelete(mixed, 1, "gathered-type-insights", "reviewdb")).toEqual([]);
+    expect(selectKeysToDelete([...mixed, "gathered-type-insights/reviewdb-20260101T000000Z.dump"], 1, "gathered-type-insights", "reviewdb")).toEqual([
+      "gathered-type-insights/reviewdb-20260101T000000Z.dump",
     ]);
   });
 
@@ -111,11 +126,16 @@ describe("pg_dump version and redaction", () => {
     expect(parsePgDumpVersionNum("pg_dump (PostgreSQL) 19.0\n")).toBe(190000);
     expect(parsePgDumpVersionNum("pg_dump (PostgreSQL) 19.1\n")).toBe(190100);
     expect(formatPgVersion(190100)).toBe("19.1");
+    expect(formatPgVersion(190001)).toBe("19.0");
     expect(versionProblem(190000, 190000, false)).toBeNull();
     expect(versionProblem(190100, 190000, false)).toBeNull();
-    expect(versionProblem(190000, 190100, false)).toMatch(/pg_dump 19.0 is older than PostgreSQL 19.1/);
-    expect(versionProblem(null, 190000, true)).toMatch(/pg_dump is not available/);
-    expect(versionProblem(null, Number.NaN, false)).toMatch(/not available/);
+    expect(versionProblem(190000, 190100, false)).toBeNull();
+    expect(versionProblem(180400, 190000, false)).toBe("client-older:18.4:19.0");
+    expect(versionProblem(null, 190000, true)).toBe("client-missing:19.0");
+    expect(versionProblem(null, Number.NaN, false)).toBe("client-missing");
+    expect(backupReasonEnglish("interrupted")).toBe("Interrupted before finishing");
+    expect(backupReasonEnglish("client-missing:19.0")).toContain("19.0");
+    expect(backupReasonEnglish("client-older:18.4:19.0")).toContain("18.4");
   });
 
   it("passes the password only through the environment and strips it from errors", () => {
@@ -130,15 +150,16 @@ describe("pg_dump version and redaction", () => {
     expect(launch.env.PGPORT).toBe("5433");
     expect(launch.env.PGUSER).toBe("insights");
     expect(launch.env.PGDATABASE).toBe("insights");
-    expect(launch.env.PGSSLMODE).toBe("require");
-    expect(launch.env.PGSSLROOTCERT).toBeUndefined();
+    expect(launch.env.PGSSLMODE).toBe("verify-full");
+    expect(launch.env.PGSSLROOTCERT).toBe("system");
     const verified = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal:5433/insights?sslmode=verify-full", { PATH: "/usr/bin" });
     expect(verified.env.PGSSLMODE).toBe("verify-full");
     expect(verified.env.PGSSLROOTCERT).toBe("system");
-    const caMode = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-ca", { PATH: "/usr/bin" });
-    expect(caMode.env.PGSSLROOTCERT).toBe("system");
-    const explicit = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-full&sslrootcert=/certs/ca.pem", { PATH: "/usr/bin" });
-    expect(explicit.env.PGSSLROOTCERT).toBe("/certs/ca.pem");
+    expect(() => pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-ca", { PATH: "/usr/bin" })).toThrow(/CA file is required/);
+    expect(() => pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-ca&sslrootcert=system", { PATH: "/usr/bin" })).toThrow(/verify-full/);
+    const system = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-full&sslrootcert=system", { PATH: "/usr/bin" });
+    expect(system.env.PGSSLMODE).toBe("verify-full");
+    expect(system.env.PGSSLROOTCERT).toBe("system");
     expect(launch.env.DATABASE_URL).toBeUndefined();
     expect(launch.env.BACKUP_S3_SECRET_ACCESS_KEY).toBeUndefined();
     const leaked = "pg_dump failed postgres://insights:p@ss@db.internal:5433/insights password=p@ss secret-key-value";
@@ -146,5 +167,79 @@ describe("pg_dump version and redaction", () => {
     expect(redacted).not.toContain("p@ss");
     expect(redacted).not.toContain("secret-key-value");
     expect(redacted).not.toContain("postgres://insights:");
+    const shortSecrets = configuredSecrets({
+      DATABASE_URL: "postgres://insights:a%20b@127.0.0.1/insights",
+      BACKUP_S3_SECRET_ACCESS_KEY: "xy",
+    });
+    const shortRedacted = redactSecrets("saw a b and a%20b and xy", shortSecrets);
+    expect(shortRedacted).not.toContain("a b");
+    expect(shortRedacted).not.toContain("a%20b");
+    expect(shortRedacted).not.toContain("xy");
+    const provider = Object.assign(new Error("AccessDenied secret-key-value"), { $metadata: { httpStatusCode: 403 } });
+    expect(providerSafeMessage(provider, "The storage service rejected the request.")).toBe("The storage service rejected the request.");
   });
+
+  it("uses the host, port, socket and TLS settings the driver resolved", () => {
+    const dir = mkdtempSync(join(tmpdir(), "backup-ca-"));
+    const ca = join(dir, "ca.pem");
+    writeFileSync(ca, "backup-test-ca\n");
+    const overridden = pgEnvFromDatabaseUrl("postgres://insights:pw@localhost:5432/insights?host=10.1.2.3&port=6543", { PATH: "/usr/bin" });
+    expect(overridden.env.PGHOST).toBe("10.1.2.3");
+    expect(overridden.env.PGPORT).toBe("6543");
+    const socket = pgEnvFromDatabaseUrl("postgres://insights:pw@/insights?host=/var/run/postgresql&port=5433", { PATH: "/usr/bin" });
+    expect(socket.env.PGHOST).toBe("/var/run/postgresql");
+    expect(socket.env.PGPORT).toBe("5433");
+    expect(socket.env.PGSSLMODE).toBe("disable");
+    const ipv6 = pgEnvFromDatabaseUrl("postgres://insights:pw@[2001:db8::1]:5433/insights", { PATH: "/usr/bin" });
+    expect(ipv6.env.PGHOST).toBe("2001:db8::1");
+    expect(ipv6.env.PGPORT).toBe("5433");
+    const caMode = pgEnvFromDatabaseUrl(`postgres://insights:pw@db.internal/insights?sslmode=verify-ca&sslrootcert=${ca}`, { PATH: "/usr/bin" });
+    expect(caMode.env.PGSSLMODE).toBe("verify-ca");
+    expect(caMode.env.PGSSLROOTCERT).toBe(ca);
+    expect(caMode.env.PGSSLROOTCERT).not.toBe("system");
+  });
+});
+
+async function pgDumpDiagnostic(env: NodeJS.ProcessEnv): Promise<string> {
+  const dump = spawnPgDump(["--format=custom", "--no-owner", "--no-privileges", "--file=/dev/null"], { ...env, PGCONNECT_TIMEOUT: "2" });
+  const stderrChunks: Buffer[] = [];
+  dump.stderr.on("data", (chunk: Buffer) => stderrChunks.push(Buffer.from(chunk)));
+  const timer = setTimeout(() => dump.kill(), 8_000);
+  await dump.done;
+  clearTimeout(timer);
+  return Buffer.concat(stderrChunks).toString("utf8");
+}
+
+describe("pg_dump connection arguments", () => {
+  it("asks the real client for the resolved TCP, IPv6, socket and verify-full settings", async () => {
+    const version = spawnPgDump(["--version"], { PATH: process.env.PATH, HOME: "/tmp", LANG: "C" } as unknown as NodeJS.ProcessEnv);
+    const versionText = await new Promise<string>((resolve) => {
+      const chunks: Buffer[] = [];
+      version.stdout.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      version.done.then(() => resolve(Buffer.concat(chunks).toString("utf8")));
+    });
+    if (!versionText.includes("PostgreSQL")) return;
+
+    const tcp = pgEnvFromDatabaseUrl("postgres://insights:pw@127.0.0.1:1/insights?sslmode=disable", { PATH: process.env.PATH });
+    const tcpErr = await pgDumpDiagnostic(tcp.env);
+    expect(tcpErr).toMatch(/127\.0\.0\.1/);
+    expect(tcpErr).toMatch(/port 1/);
+
+    const ipv6 = pgEnvFromDatabaseUrl("postgres://insights:pw@[2001:db8::1]:1/insights?sslmode=disable", { PATH: process.env.PATH });
+    const ipv6Err = await pgDumpDiagnostic(ipv6.env);
+    expect(ipv6Err).toContain("2001:db8::1");
+    expect(ipv6Err).not.toContain("[2001:db8::1]");
+
+    const socket = pgEnvFromDatabaseUrl("postgres://insights:pw@/insights?host=/var/run/postgresql&port=5433&sslmode=disable", { PATH: process.env.PATH });
+    const socketErr = await pgDumpDiagnostic(socket.env);
+    expect(socketErr).toContain("/var/run/postgresql");
+    expect(socketErr).not.toContain("localhost");
+
+    const tls = pgEnvFromDatabaseUrl("postgres://insights:pw@127.0.0.1:1/insights?sslmode=verify-full&sslrootcert=system", { PATH: process.env.PATH });
+    expect(tls.env.PGSSLMODE).toBe("verify-full");
+    expect(tls.env.PGSSLROOTCERT).toBe("system");
+    const tlsErr = await pgDumpDiagnostic(tls.env);
+    expect(tlsErr.toLowerCase()).not.toMatch(/sslrootcert|not supported|only allowed/);
+    expect(tlsErr).toMatch(/127\.0\.0\.1|Connection refused|could not connect/i);
+  }, 30_000);
 });

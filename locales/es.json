@@ -911,6 +911,13 @@
     "Storage is not configured. Set BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY.": "El almacenamiento no está configurado. Define BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID y BACKUP_S3_SECRET_ACCESS_KEY.",
     "Success": "Correcta",
     "The backup failed to start. Check the server log.": "La copia no pudo empezar. Revisa el registro del servidor.",
-    "When": "Cuándo"
+    "When": "Cuándo",
+    "Interrupted before finishing": "Se interrumpió antes de terminar",
+    "pg_dump is not available.": "pg_dump no está disponible.",
+    "pg_dump is not available. Install a PostgreSQL client of version {version} or newer.": "pg_dump no está disponible. Instala un cliente de PostgreSQL de la versión {version} o más reciente.",
+    "pg_dump {client} is older than PostgreSQL {server}. Install a client of version {server} or newer.": "pg_dump {client} es más antiguo que PostgreSQL {server}. Instala un cliente de la versión {server} o más reciente.",
+    "Could not read the PostgreSQL server version.": "No se pudo leer la versión del servidor PostgreSQL.",
+    "From 1 to 365. After a successful backup, older files for this database under the prefix are deleted. Files for another database are left alone.": "De 1 a 365. Después de una copia correcta se borran los archivos más antiguos de esta base de datos bajo el prefijo. Los archivos de otra base de datos se dejan como están.",
+    "Each installation needs its own bucket or its own BACKUP_S3_PREFIX. Retention deletes only backup files for this database under that prefix. It does not use the history table, and it does not delete files for another database.": "Cada instalación necesita su propio bucket o su propio BACKUP_S3_PREFIX. La retención borra solo los archivos de copia de esta base de datos bajo ese prefijo. No usa la tabla del historial y no borra los archivos de otra base de datos."
   }
 }

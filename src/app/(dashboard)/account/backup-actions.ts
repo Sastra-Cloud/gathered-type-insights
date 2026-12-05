@@ -3,9 +3,10 @@
 import { refresh } from "next/cache";
 import { runBackup } from "@/backup/service";
 import { updateBackupSettings } from "@/backup/store";
-import { formatBytes, parseFrequency, parseRetention, readStorageConfig, tailError } from "@/backup/logic";
+import { configuredSecrets, formatBytes, parseFrequency, parseRetention, providerSafeMessage, readStorageConfig, tailError } from "@/backup/logic";
 import { msg } from "@/i18n";
 import { currentUser } from "@/lib/guard";
+import { backupReasonText } from "./backup-reasons";
 
 export interface BackupActionState {
   ok?: boolean;
@@ -49,17 +50,15 @@ export async function backupNow(state: BackupActionState): Promise<BackupActionS
       return {
         ok: true,
         message: result.warning
-          ? msg("Backup finished ({size}). {warning}", { size, warning: result.warning })
+          ? msg("Backup finished ({size}). {warning}", { size, warning: backupReasonText(result.warning) })
           : msg("Backup finished ({size}).", { size }),
       };
     }
-    return { message: result.error };
+    if (result.outcome === "failed") return { message: backupReasonText(result.error) };
+    return { message: msg("The backup failed to start. Check the server log.") };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "unknown error";
-    const secrets = [process.env.DATABASE_URL, process.env.BACKUP_S3_SECRET_ACCESS_KEY, process.env.BACKUP_S3_ACCESS_KEY_ID].filter(
-      (value): value is string => Boolean(value),
-    );
-    console.error(`[backup] manual run failed: ${tailError(message, secrets)}`);
+    const message = providerSafeMessage(error, "The backup could not be completed.");
+    console.error(`[backup] manual run failed: ${tailError(message, configuredSecrets(process.env))}`);
     return { message: msg("The backup failed to start. Check the server log.") };
   }
 }

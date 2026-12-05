@@ -66,4 +66,16 @@ it("only lets an admin start a backup, and not when storage is unset", async () 
   mocks.runBackup.mockResolvedValue({ outcome: "success", objectKey: "gathered-type-insights/insights-20261205T030405Z.dump", sizeBytes: 2048 });
   expect((await backupNow({})).message).toMatch(/Backup finished/);
   expect(mocks.runBackup).toHaveBeenCalledWith({ trigger: "manual" });
+  mocks.runBackup.mockResolvedValue({ outcome: "failed", error: "interrupted" });
+  expect((await backupNow({})).message).toBe("Interrupted before finishing");
+  mocks.runBackup.mockResolvedValue({ outcome: "failed", error: "client-missing:19.0" });
+  expect((await backupNow({})).message).toBe("pg_dump is not available. Install a PostgreSQL client of version 19.0 or newer.");
+  vi.stubEnv("DATABASE_URL", "postgres://insights:ab@127.0.0.1:5432/insights");
+  mocks.runBackup.mockRejectedValue(new Error("connect failed for postgres://insights:ab@127.0.0.1:5432/insights"));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failed = await backupNow({});
+  expect(failed.message).toMatch(/failed to start/);
+  expect(logged.mock.calls.join("\n")).not.toContain("ab@");
+  expect(logged.mock.calls.join("\n")).not.toContain("postgres://insights");
+  logged.mockRestore();
 });
