@@ -214,6 +214,8 @@ bucket. After a successful backup, retention lists objects under that prefix and
 names that match this database (`<prefix>/<database-name>-<YYYYMMDD>T<HHMMSS>Z.dump`). It does
 not look at the history table, and it does not delete another database's files. A shared prefix
 without a distinct database name would let one installation delete another's backups.
+The name must contain only ASCII letters, numbers, underscores, or hyphens. Backups fail
+before uploading if the database name uses other characters.
 
 The image installs a PostgreSQL client of major version `PG_CLIENT_VERSION` (default `19`, the
 same major as `postgres:19-alpine`). `compose.yaml` passes that build arg. Rebuild the image

@@ -4,10 +4,14 @@ import { Readable } from "node:stream";
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import type { StorageConfig } from "@/backup/logic";
+import { executeBackup } from "@/backup/run";
+import { backupDetailsEnglish } from "@/backup/reasons";
 import { createS3Storage } from "@/backup/s3";
 
 interface StubControl {
   delayPutMs: number;
+  allowPut?: Promise<void>;
+  putStored: Promise<void>;
   delayCompleteMs: number;
   delayAbortMs: number;
   precondition: boolean;
@@ -44,15 +48,18 @@ async function startStub(): Promise<StubControl> {
     aborts: 0,
     completes: 0,
     bodyReceived: Promise.resolve(),
+    putStored: Promise.resolve(),
     created: Promise.resolve(),
     url: "",
     close: async () => undefined,
   };
   let markBody: () => void = () => {};
   let markCreated: () => void = () => {};
+  let markStored: () => void = () => {};
   control.bodyReceived = new Promise<void>((resolve) => {
     markBody = resolve;
   });
+  control.putStored = new Promise<void>((resolve) => { markStored = resolve; });
   control.created = new Promise<void>((resolve) => {
     markCreated = resolve;
   });
@@ -139,8 +146,9 @@ async function startStub(): Promise<StubControl> {
         res.end("<Error><Code>PreconditionFailed</Code><Message>precondition failed</Message></Error>");
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, control.delayPutMs));
+      await (control.allowPut ?? new Promise((resolve) => setTimeout(resolve, control.delayPutMs)));
       objects.set(key, { size: body.length, runId });
+      markStored();
       if (res.destroyed || req.destroyed) return;
       res.writeHead(200, { etag: '"put"' });
       res.end();
@@ -236,4 +244,50 @@ describe("S3 storage adapter", () => {
       await stub.close();
     }
   });
+  it("records the key when an aborted PUT commits after both cleanup checks", async () => {
+    const stub = await startStub();
+    let finishPut!: () => void;
+    stub.allowPut = new Promise((resolve) => { finishPut = resolve; });
+    let loseLock!: (error: Error) => void;
+    const config = storageConfig(stub.url);
+    const key = "prefix/insights-20261205T030405Z.dump";
+    try {
+      const pending = executeBackup({
+        trigger: "manual", now: new Date("2026-12-05T03:04:05Z"), timeoutMs: 4_000,
+        config, databaseName: "insights", pgEnv: { NODE_ENV: "test" }, retention: 12, secrets: [],
+        spawn(args) {
+          return { stdout: Readable.from([args.includes("--version") ? "pg_dump (PostgreSQL) 19.0" : "PGDMP"]),
+            stderr: Readable.from([]), done: Promise.resolve({ code: 0, signal: null }), kill() {} };
+        },
+        storage: createS3Storage(config),
+        lock: {
+          async tryAcquire() { return true; },
+          onLost(handler) { loseLock = handler; },
+          async stillHeld() { return true; },
+          async recordSuccess() { return true; },
+          async failStale() {},
+          async release() {},
+        },
+        runs: {
+          async hasFreshRunning() { return false; },
+          async serverVersionNum() { return 190000; },
+          async start() { return 101; },
+          async finish() {},
+        },
+      });
+      await stub.bodyReceived;
+      loseLock(new Error("fixture lock lost"));
+      const result = await pending;
+      if (result.outcome !== "failed") throw new Error("Expected failed backup");
+      expect(backupDetailsEnglish(result.error)).toContain(`The write may still finish. Check the object at ${key}.`);
+      expect(stub.objects.has(key)).toBe(false);
+      finishPut();
+      await stub.putStored;
+      expect(stub.objects.get(key)).toEqual({ size: 5, runId: "101" });
+    } finally {
+      finishPut();
+      await stub.close();
+    }
+  });
+
 });

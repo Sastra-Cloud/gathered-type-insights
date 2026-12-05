@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawnPgDump } from "@/backup/pgdump";
 import {
   BACKUP_FAILURE_WAIT_MS,
@@ -76,7 +76,8 @@ describe("backup schedule", () => {
 describe("backup objects", () => {
   it("names keys in UTC and deletes only older backup objects past retention", () => {
     expect(backupObjectKey("gathered-type-insights", "insights", new Date("2026-12-05T03:04:05.987Z"))).toBe("gathered-type-insights/insights-20261205T030405Z.dump");
-    expect(backupObjectKey("/gathered-type-insights/", "my db", new Date("2026-12-05T03:04:05.987Z"))).toBe("gathered-type-insights/my_db-20261205T030405Z.dump");
+    expect(() => backupObjectKey("/gathered-type-insights/", "my db", now)).toThrow(/database name/);
+    expect(() => selectKeysToDelete(["prefix/sales_eu-20250101T000000Z.dump"], 1, "prefix", "sales.eu")).toThrow(/database name/);
     const keys = [
       "gathered-type-insights/insights-20260101T000000Z.dump",
       "gathered-type-insights/insights-20260301T000000Z.dump",
@@ -151,10 +152,10 @@ describe("pg_dump version and redaction", () => {
     expect(launch.env.PGUSER).toBe("insights");
     expect(launch.env.PGDATABASE).toBe("insights");
     expect(launch.env.PGSSLMODE).toBe("verify-full");
-    expect(launch.env.PGSSLROOTCERT).toBe("system");
+    expect(launch.caCertificates?.length).toBeGreaterThan(0);
     const verified = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal:5433/insights?sslmode=verify-full", { PATH: "/usr/bin" });
     expect(verified.env.PGSSLMODE).toBe("verify-full");
-    expect(verified.env.PGSSLROOTCERT).toBe("system");
+    expect(verified.caCertificates?.length).toBeGreaterThan(0);
     expect(() => pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-ca", { PATH: "/usr/bin" })).toThrow(/CA file is required/);
     expect(() => pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-ca&sslrootcert=system", { PATH: "/usr/bin" })).toThrow(/verify-full/);
     const system = pgEnvFromDatabaseUrl("postgres://insights:p%40ss@db.internal/insights?sslmode=verify-full&sslrootcert=system", { PATH: "/usr/bin" });
@@ -179,6 +180,30 @@ describe("pg_dump version and redaction", () => {
     expect(providerSafeMessage(provider, "The storage service rejected the request.")).toBe("The storage service rejected the request.");
   });
 
+  it("inherits the driver’s effective PG environment and keeps TLS verification", () => {
+    vi.stubEnv("PGSSLMODE", "verify-full");
+    vi.stubEnv("PGPASSWORD", "fixture-env-password");
+    vi.stubEnv("PGHOST", "fixture-db.example");
+    vi.stubEnv("PGPORT", "6543");
+    try {
+      const launch = pgEnvFromDatabaseUrl("postgres://fixture-user@/insights");
+      expect(launch.env).toMatchObject({
+        PGPASSWORD: "fixture-env-password", PGSSLMODE: "verify-full", PGHOST: "fixture-db.example", PGPORT: "6543",
+      });
+      expect(launch.caCertificates?.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("redacts mixed-case percent encodings and effective trimmed credentials", () => {
+    const secrets = configuredSecrets({
+      DATABASE_URL: "postgresql://demo:%2fabc@localhost/db",
+      BACKUP_S3_SECRET_ACCESS_KEY: " fixture-trimmed ",
+    });
+    expect(redactSecrets("saw %2fabc and %2Fabc and fixture-trimmed", secrets)).toBe("saw [redacted] and [redacted] and [redacted]");
+  });
+
   it("uses the host, port, socket and TLS settings the driver resolved", () => {
     const dir = mkdtempSync(join(tmpdir(), "backup-ca-"));
     const ca = join(dir, "ca.pem");
@@ -194,9 +219,12 @@ describe("pg_dump version and redaction", () => {
     expect(ipv6.env.PGHOST).toBe("2001:db8::1");
     expect(ipv6.env.PGPORT).toBe("5433");
     const caMode = pgEnvFromDatabaseUrl(`postgres://insights:pw@db.internal/insights?sslmode=verify-ca&sslrootcert=${ca}`, { PATH: "/usr/bin" });
-    expect(caMode.env.PGSSLMODE).toBe("verify-ca");
+    expect(caMode.env.PGSSLMODE).toBe("verify-full");
     expect(caMode.env.PGSSLROOTCERT).toBe(ca);
     expect(caMode.env.PGSSLROOTCERT).not.toBe("system");
+    const libpqMode = pgEnvFromDatabaseUrl(`postgres://insights:pw@db.internal/insights?sslmode=verify-ca&uselibpqcompat=true&sslrootcert=${ca}`);
+    expect(libpqMode.env.PGSSLMODE).toBe("verify-ca");
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

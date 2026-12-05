@@ -9,10 +9,14 @@ class FakeClient extends EventEmitter {
   held = true;
   failOwnership = false;
   hangUnlock = false;
+  hangAcquire = false;
   connection = { stream: new EventEmitter() };
   async query(sql: string): Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }> {
     this.queries.push(sql);
-    if (sql.includes("pg_try_advisory_lock")) return { rows: [{ locked: this.locked }] };
+    if (sql.includes("pg_try_advisory_lock")) {
+      if (this.hangAcquire) return new Promise(() => undefined);
+      return { rows: [{ locked: this.locked }] };
+    }
     if (sql.includes("pg_advisory_unlock")) {
       if (this.hangUnlock) return new Promise(() => undefined);
       return { rows: [] };
@@ -113,6 +117,15 @@ describe("backup advisory lock", () => {
     const ownership = client.queries.find((sql) => sql.includes("from pg_locks"));
     expect(ownership).toMatch(/current_database\(\)/);
     expect(ownership).toMatch(/objsubid = 1/);
+  });
+
+  it("bounds a stalled lock query and discards its connection", async () => {
+    const client = new FakeClient();
+    client.hangAcquire = true;
+    const lock = createAdvisoryLock(async () => client, { queryMs: 35 });
+    await expect(lock.tryAcquire()).rejects.toThrow(/timed out/);
+    expect(client.releaseCalls).toHaveLength(1);
+    expect(client.releaseCalls[0]).toBeInstanceOf(Error);
   });
 
   it("stops waiting for unlock when the release deadline passes", async () => {

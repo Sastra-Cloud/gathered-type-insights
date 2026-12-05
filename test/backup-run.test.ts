@@ -1,9 +1,19 @@
 import { Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawnPgDump, type DumpExit, type DumpHandle } from "@/backup/pgdump";
 import { readStorageConfig } from "@/backup/logic";
-import { executeBackup, type BackupLock, type BackupStorage, type RunStore, type SpawnDump } from "@/backup/run";
-import { runBackup } from "@/backup/service";
+import { executeBackup as runBackupOperation, type BackupLock, type BackupStorage, type RunStore, type SpawnDump } from "@/backup/run";
+import { runBackup as runBackupService } from "@/backup/service";
+import { backupDetailsEnglish } from "@/backup/reasons";
+
+function displayOutcome(result: Awaited<ReturnType<typeof runBackupOperation>>) {
+  if (result.outcome === "failed") return { ...result, error: backupDetailsEnglish(result.error) };
+  if (result.outcome === "success" && result.warning) return { ...result, warning: backupDetailsEnglish(result.warning) };
+  return result;
+}
+
+const executeBackup = async (input: Parameters<typeof runBackupOperation>[0]) => displayOutcome(await runBackupOperation(input));
+const runBackup = async (input: Parameters<typeof runBackupService>[0]) => displayOutcome(await runBackupService(input));
 
 const config = readStorageConfig({
   BACKUP_S3_ENDPOINT: "https://acct.r2.cloudflarestorage.com",
@@ -115,9 +125,6 @@ function createRuns(options?: { fresh?: boolean; server?: number }) {
   const calls: string[] = [];
   const finished: Array<Parameters<RunStore["finish"]>[1]> = [];
   const runs: RunStore = {
-    async failStale() {
-      calls.push("failStale");
-    },
     async hasFreshRunning() {
       calls.push("fresh");
       return options?.fresh ?? false;
@@ -725,10 +732,122 @@ describe("backup run", () => {
       runs: runs.runs,
       lock: createLock().lock,
       storage: createStorage().storage,
+      loadSettings: async () => ({ frequency: "daily", retention: 1 }),
+      loadFacts: async () => ({ lastSuccess: null, lastScheduledFailure: null }),
     });
     expect(result.outcome).toBe("failed");
     if (result.outcome === "failed") expect(result.error).toMatch(/CA file is required/);
     expect(runs.finished[0]?.status).toBe("failed");
     expect(runs.calls).toContain("start");
   });
+  it("allows a healthy upload to outlast the cleanup grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = createStorage();
+      const upload = backend.storage.upload;
+      backend.storage.upload = async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 31_000));
+        return upload(...args);
+      };
+      const pending = executeBackup(input({ timeoutMs: 3_600_000, storage: backend.storage }));
+      await vi.advanceTimersByTimeAsync(31_001);
+      expect((await pending).outcome).toBe("success");
+      expect(backend.completed.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops both operations before bounded cleanup and records the known upload ID", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = createStorage();
+      const dump = streamDump({ hang: true });
+      const head = backend.storage.head;
+      let cancellation: AbortSignal | undefined;
+      backend.storage.upload = (_key, _body, signal, options) => {
+        cancellation = signal;
+        options?.onUploadId?.("pending-upload");
+        return new Promise(() => undefined);
+      };
+      backend.storage.head = (...args) => {
+        if (cancellation) {
+          expect(dump.killed).toBe(true);
+          expect(cancellation.aborted).toBe(true);
+        }
+        return head(...args);
+      };
+      const pending = executeBackup(input({ timeoutMs: 100, storage: backend.storage, spawn: spawnWith(dump, { args: [] }) }));
+      await vi.advanceTimersByTimeAsync(30_101);
+      expect(await pending).toMatchObject({
+        outcome: "failed",
+        error: expect.stringMatching(/may still finish.*insights-20261205T030405Z\.dump.*pending-upload/),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects unsafe database names before it starts a dump or upload", async () => {
+    const backend = createStorage();
+    const spawn = vi.fn(input({}).spawn);
+    const result = await executeBackup(input({ databaseName: "sales.eu", storage: backend.storage, spawn }));
+    expect(result).toMatchObject({ outcome: "failed", error: expect.stringContaining("database name") });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(backend.uploaded).toEqual([]);
+  });
+
+  it("rechecks the lock before each delete, including after listing", async () => {
+    const lock = createLock();
+    const backend = createStorage();
+    backend.storage.list = async () => {
+      lock.state.held = false;
+      return ["gathered-type-insights/insights-20250401T000000Z.dump", ...backend.uploaded];
+    };
+    expect(await executeBackup(input({ retention: 1, lock: lock.lock, storage: backend.storage }))).toMatchObject({
+      outcome: "success", warning: expect.stringContaining("lock was no longer held"),
+    });
+    expect(backend.removed).toEqual([]);
+  });
+
+  it("skips invalid dump configuration when off and honors failure backoff when enabled", async () => {
+    const records = createRuns();
+    let frequency: "off" | "daily" = "off";
+    const options: Parameters<typeof runBackup>[0] = {
+      trigger: "schedule", now,
+      env: {
+        DATABASE_URL: "postgres://insights:pw@127.0.0.1/insights?sslmode=verify-ca",
+        BACKUP_S3_ENDPOINT: "https://storage.example",
+        BACKUP_S3_BUCKET: "backup",
+        BACKUP_S3_ACCESS_KEY_ID: "fixture-key",
+        BACKUP_S3_SECRET_ACCESS_KEY: "fixture-secret",
+      },
+      runs: records.runs,
+      lock: createLock().lock,
+      loadSettings: async () => ({ frequency, retention: 1 }),
+      loadFacts: async () => ({ lastSuccess: null, lastScheduledFailure: records.finished.at(-1)?.finishedAt ?? null }),
+    };
+    expect((await runBackup({ ...options, env: { ...options.env, BACKUP_S3_BUCKET: "" } })).outcome).toBe("not-due");
+    expect((await runBackup(options)).outcome).toBe("not-due");
+    expect(records.finished).toHaveLength(0);
+    frequency = "daily";
+    expect((await runBackup(options)).outcome).toBe("failed");
+    const finished = records.finished[0]!.finishedAt;
+    expect((await runBackup({ ...options, now: new Date(finished.getTime() + 3_600_000) })).outcome).toBe("not-due");
+    expect(records.finished).toHaveLength(1);
+    expect((await runBackup({ ...options, now: new Date(finished.getTime() + 6 * 3_600_000) })).outcome).toBe("failed");
+    expect(records.finished).toHaveLength(2);
+  });
+
+  it("redacts stderr before the diagnostic tail can cut a credential in half", async () => {
+    const suffix = "-private-credential-suffix";
+    const secret = "credential-" + "x".repeat(4_000) + suffix;
+    const result = await executeBackup(input({
+      secrets: [secret],
+      spawn: spawnWith(streamDump({ code: 1, stderr: secret + ".".repeat(100) }), { args: [] }),
+    }));
+    if (result.outcome !== "failed") throw new Error("Expected failed backup");
+    expect(result.error).not.toContain(suffix);
+  });
+
 });

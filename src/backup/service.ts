@@ -1,5 +1,4 @@
-import type { PoolClient } from "pg";
-import { pool } from "@/db/client";
+import { connectBackupClient, type BackupQuery, type LockClient } from "./database";
 import {
   BACKUP_TIMEOUT_MS,
   DEFAULT_BACKUP_PREFIX,
@@ -7,20 +6,25 @@ import {
   pgEnvFromDatabaseUrl,
   readStorageConfig,
   storageMissingMessage,
+  type PgLaunch,
   tailError,
   type BackupTrigger,
 } from "./logic";
 import { spawnPgDump } from "./pgdump";
 import { executeBackup, type BackupLock, type BackupOutcome, type BackupStorage, type ExecuteInput, type RunStore, type SpawnDump } from "./run";
 import { createS3Storage } from "./s3";
-import { backupScheduleFacts, createRunStore, ensureBackupSettings } from "./store";
+import { createRunStore } from "./store";
+import { BackupError, backupDetailsEnglish } from "./reasons";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export type { LockClient } from "./database";
 
 /** Distinct from the collection lock in src/collect/run.ts so the two jobs do not block each other. */
 const BACKUP_LOCK_KEY = 7_104_202_619;
 const LOCK_CLASS_ID = Number((BigInt(BACKUP_LOCK_KEY) >> BigInt(32)) & BigInt("0xffffffff"));
 const LOCK_OBJ_ID = Number(BigInt(BACKUP_LOCK_KEY) & BigInt("0xffffffff"));
-const LOCK_KEEPALIVE_MS = 10_000;
-const LOCK_STATEMENT_TIMEOUT_MS = "15000";
 
 /**
  * A one-argument bigint advisory lock is stored with objsubid 1.
@@ -45,34 +49,13 @@ type LockStream = {
   removeListener?: (event: string, listener: () => void) => void;
 };
 
-/** The checked-out client. `release(error)` drops it from the pool instead of reusing a dead connection. */
-export interface LockClient {
-  query(queryText: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
-  on(event: "error", listener: (error: Error) => void): void;
-  removeListener(event: "error", listener: (error: Error) => void): void;
-  release(err?: Error): void;
-  connection?: { stream?: LockStream };
-}
-
 export interface LockTimeouts {
   queryMs?: number;
   releaseMs?: number;
 }
 
-function armKeepAlive(client: PoolClient) {
-  const stream = (client as unknown as { connection?: { stream?: { setKeepAlive?: (enable: boolean, initialDelay?: number) => void } } }).connection?.stream;
-  stream?.setKeepAlive?.(true, LOCK_KEEPALIVE_MS);
-}
-
-/**
- * Holds one pooled connection for the whole dump. A lost connection, a closed socket, or a failed
- * keepalive emits `error`; without a listener that takes the process down and leaves pg_dump running unlocked.
- */
-export function createAdvisoryLock(connect: () => Promise<LockClient> = async () => {
-  const client = await pool().connect();
-  armKeepAlive(client);
-  return client;
-}, timeouts: LockTimeouts = {}): BackupLock {
+/** The advisory lock owns its dedicated session until release or connection loss. */
+export function createAdvisoryLock(connect: () => Promise<LockClient>, timeouts: LockTimeouts = {}): BackupLock {
   const queryMs = timeouts.queryMs ?? DEFAULT_LOCK_DEADLINE_MS;
   const releaseMs = timeouts.releaseMs ?? DEFAULT_LOCK_DEADLINE_MS;
   let client: LockClient | null = null;
@@ -89,13 +72,13 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
     if (!held || released) return;
     released = true;
     held.removeListener("error", onClientError);
-    held.release(error);
+    return held.release(error);
   };
 
   function onClientError(error: Error) {
     if (released || lostError) return;
     lostError = error;
-    discard(error);
+    void discard(error);
     try {
       onLostHandler?.(error);
     } catch {
@@ -104,9 +87,9 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
   }
 
   function watchSocket(held: LockClient) {
-    const stream = held.connection?.stream;
+    const stream = (held as LockClient & { connection?: { stream?: LockStream } }).connection?.stream;
     if (!stream?.on) return;
-    const onClose = () => onClientError(new Error("The database connection holding the backup lock closed."));
+    const onClose = () => onClientError(new BackupError("lock-closed"));
     stream.on("close", onClose);
     stream.on("end", onClose);
     unwatchSocket = () => {
@@ -123,13 +106,17 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
       return await Promise.race([
         held.query(sql, values),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("The database operation timed out.")), queryMs);
+          timer = setTimeout(() => {
+            const error = new BackupError("db-timeout");
+            onClientError(error);
+            reject(error);
+          }, queryMs);
         }),
       ]);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "query failed";
       if (!ownership) throw error instanceof Error ? error : new Error(detail);
-      throw new Error(`Backup lock ownership could not be confirmed. ${detail}`);
+      throw new BackupError("lock-unconfirmed", undefined, { cause: error });
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -144,15 +131,14 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
       held.on("error", onClientError);
       watchSocket(held);
       try {
-        await held.query("select set_config('statement_timeout', $1, false)", [LOCK_STATEMENT_TIMEOUT_MS]);
-        const result = await held.query("select pg_try_advisory_lock($1) as locked", [BACKUP_LOCK_KEY]);
-        if (result.rows[0]?.locked !== true) {
-          discard();
+        const result = await queryHeld("select pg_try_advisory_lock($1) as locked", [BACKUP_LOCK_KEY], false);
+        if (result?.rows[0]?.locked !== true) {
+          await discard();
           return false;
         }
         return true;
       } catch (error) {
-        discard(error instanceof Error ? error : new Error(String(error)));
+        await discard(error instanceof Error ? error : new Error(String(error)));
         throw error;
       }
     },
@@ -183,12 +169,12 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
         [patch.id, patch.warning, patch.objectKey, patch.sizeBytes, patch.finishedAt],
         true,
       );
-      if (!updated || updated.rowCount === 0) throw new Error("Backup lock ownership could not be confirmed. The backup result could not be recorded.");
+      if (!updated || updated.rowCount === 0) throw new BackupError("lock-unconfirmed");
       return true;
     },
     async failStale(now, timeoutMs) {
       const held = client;
-      if (!held || released || lostError) throw new Error("Backup lock ownership could not be confirmed.");
+      if (!held || released || lostError) throw new BackupError("lock-unconfirmed");
       const cutoff = new Date(now.getTime() - timeoutMs);
       await queryHeld(
         `update backup_runs
@@ -207,12 +193,12 @@ export function createAdvisoryLock(connect: () => Promise<LockClient> = async ()
         await Promise.race([
           held.query("select pg_advisory_unlock($1)", [BACKUP_LOCK_KEY]),
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("The lock release timed out.")), releaseMs);
+            timer = setTimeout(() => reject(new BackupError("lock-release-timeout")), releaseMs);
           }),
         ]);
-        discard();
+        await discard();
       } catch (error) {
-        discard(error instanceof Error ? error : new Error(String(error)));
+        await discard(error instanceof Error ? error : new Error(String(error)));
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -233,51 +219,73 @@ export interface RunBackupOptions {
   loadFacts?: ExecuteInput["loadFacts"];
 }
 
-async function recordPreparationFailure(options: RunBackupOptions, error: unknown, env: Record<string, string | undefined>): Promise<BackupOutcome> {
-  const message = error instanceof Error ? error.message : "The backup could not be started.";
-  const text = tailError(message, configuredSecrets(env));
-  const now = options.now ?? new Date();
-  try {
-    const runs = options.runs ?? createRunStore();
-    const id = await runs.start(options.trigger, now);
-    await runs.finish(id, { status: "failed", error: text, finishedAt: new Date() });
-  } catch (recordError) {
-    const detail = recordError instanceof Error ? recordError.message : "unknown error";
-    console.error(`[backup] could not record the failure: ${tailError(detail, configuredSecrets(env))}`);
-  }
-  return { outcome: "failed", error: text };
-}
-
 export async function runBackup(options: RunBackupOptions): Promise<BackupOutcome> {
   const env = options.env ?? process.env;
   const config = readStorageConfig(env, DEFAULT_BACKUP_PREFIX);
   if (!config.configured) {
     return options.trigger === "schedule" ? { outcome: "not-due" } : { outcome: "failed", error: storageMissingMessage() };
   }
+
   const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) return { outcome: "failed", error: "DATABASE_URL is not set." };
-  let launch;
-  try {
-    launch = pgEnvFromDatabaseUrl(databaseUrl, env);
-  } catch (error) {
-    return recordPreparationFailure(options, error, env);
-  }
-  return executeBackup({
-    trigger: options.trigger,
-    now: options.now ?? new Date(),
-    timeoutMs: options.timeoutMs ?? BACKUP_TIMEOUT_MS,
-    config,
-    databaseName: launch.databaseName,
-    pgEnv: launch.env,
-    retention: 12,
-    secrets: launch.secrets,
-    spawn: options.spawn ?? spawnPgDump,
-    storage: options.storage ?? createS3Storage(config),
-    lock: options.lock ?? createAdvisoryLock(),
-    runs: options.runs ?? createRunStore(),
-    loadSettings: options.loadSettings ?? (() => ensureBackupSettings()),
-    loadFacts: options.loadFacts ?? (() => backupScheduleFacts()),
+  const connect = () => {
+    if (!databaseUrl) throw new BackupError("db-url");
+    return connectBackupClient(databaseUrl);
+  };
+  let session: LockClient | undefined;
+  const lock = options.lock ?? createAdvisoryLock(async () => {
+    const client = await connect();
+    session = client;
+    return { ...client, release(error) {
+      session = undefined;
+      return client.release(error);
+    } };
   });
+  const query: BackupQuery = (sql, values) => {
+    if (!session) throw new BackupError("lock-lost");
+    return session.query(sql, values);
+  };
+  const runStore = createRunStore(query, async (sql, values) => {
+    if (session) return session.query(sql, values);
+    // If the lock session died, a fresh bounded connection can finish an existing row.
+    const client = await connect();
+    try {
+      return await client.query(sql, values);
+    } finally {
+      await client.release();
+    }
+  });
+
+  let caDirectory: string | undefined;
+  const prepare = async (): Promise<PgLaunch & { pgEnv: NodeJS.ProcessEnv; storage: BackupStorage }> => {
+    if (!databaseUrl) throw new BackupError("db-url");
+    const launch = pgEnvFromDatabaseUrl(databaseUrl, env, session?.connectionParameters);
+    if (launch.caCertificates) {
+      caDirectory = await mkdtemp(join(tmpdir(), "insights-backup-ca-"));
+      const caFile = join(caDirectory, "roots.pem");
+      await writeFile(caFile, launch.caCertificates.join("\n"), { mode: 0o600 });
+      launch.env.PGSSLROOTCERT = caFile;
+    }
+    return { ...launch, pgEnv: launch.env, storage: options.storage ?? createS3Storage(config) };
+  };
+
+  try {
+    return await executeBackup({
+      trigger: options.trigger,
+      now: options.now ?? new Date(),
+      timeoutMs: options.timeoutMs ?? BACKUP_TIMEOUT_MS,
+      config,
+      retention: 12,
+      secrets: configuredSecrets(env),
+      spawn: options.spawn ?? spawnPgDump,
+      prepare,
+      lock,
+      runs: options.runs ?? runStore,
+      loadSettings: options.loadSettings ?? runStore.loadSettings,
+      loadFacts: options.loadFacts ?? runStore.loadFacts,
+    });
+  } finally {
+    if (caDirectory) await rm(caDirectory, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /** Hourly entry point. Never throws: a broken backup must not take the process down. */
@@ -288,9 +296,9 @@ export async function runScheduledBackup(env: Record<string, string | undefined>
     const now = new Date();
     const result = await runBackup({ trigger: "schedule", env, now });
     if (result.outcome === "already-running") console.log("[backup] scheduled check: already running");
-    else if (result.outcome === "failed") console.error(`[backup] scheduled run failed: ${result.error}`);
+    else if (result.outcome === "failed") console.error(`[backup] scheduled run failed: ${backupDetailsEnglish(result.error)}`);
     else if (result.outcome === "success") {
-      console.log(`[backup] scheduled run wrote ${result.objectKey} (${result.sizeBytes} bytes)${result.warning ? `; warning: ${result.warning}` : ""}`);
+      console.log(`[backup] scheduled run wrote ${result.objectKey} (${result.sizeBytes} bytes)${result.warning ? `; warning: ${backupDetailsEnglish(result.warning)}` : ""}`);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";

@@ -1,5 +1,6 @@
-import { and, desc, eq, gt, lte } from "drizzle-orm";
-import { pool, db } from "@/db/client";
+import { and, desc, eq } from "drizzle-orm";
+import { db } from "@/db/client";
+import type { BackupQuery } from "./database";
 import { backupRuns, backupSettings } from "@/db/schema";
 import {
   isBackupDue,
@@ -13,6 +14,7 @@ import {
   type Frequency,
 } from "./logic";
 import type { RunStore } from "./run";
+import { BackupError } from "./reasons";
 
 const DB_OPERATION_TIMEOUT_MS = 15_000;
 
@@ -43,19 +45,6 @@ export async function ensureBackupSettings(): Promise<BackupSettingsRow> {
   return { frequency, retention };
 }
 
-export async function backupScheduleFacts(): Promise<{ lastSuccess: Date | null; lastScheduledFailure: Date | null }> {
-  const [successes, failures] = await withDeadline(Promise.all([
-    db().select({ finishedAt: backupRuns.finishedAt }).from(backupRuns).where(eq(backupRuns.status, "success")).orderBy(desc(backupRuns.finishedAt)).limit(1),
-    db()
-      .select({ finishedAt: backupRuns.finishedAt })
-      .from(backupRuns)
-      .where(and(eq(backupRuns.status, "failed"), eq(backupRuns.trigger, "schedule")))
-      .orderBy(desc(backupRuns.finishedAt))
-      .limit(1),
-  ]));
-  return { lastSuccess: successes[0]?.finishedAt ?? null, lastScheduledFailure: failures[0]?.finishedAt ?? null };
-}
-
 export async function updateBackupSettings(frequency: Frequency, retention: number): Promise<void> {
   const updatedAt = new Date();
   await withDeadline(db()
@@ -64,47 +53,52 @@ export async function updateBackupSettings(frequency: Frequency, retention: numb
     .onConflictDoUpdate({ target: backupSettings.id, set: { frequency, retention, updatedAt } }));
 }
 
-export function createRunStore(): RunStore {
+export function createRunStore(query: BackupQuery, writeResult: BackupQuery = query): RunStore & {
+  loadSettings(): Promise<BackupSettingsRow>;
+  loadFacts(): Promise<{ lastSuccess: Date | null; lastScheduledFailure: Date | null }>;
+} {
   return {
-    async failStale(now, timeoutMs) {
-      const cutoff = new Date(now.getTime() - timeoutMs);
-      await withDeadline(db()
-        .update(backupRuns)
-        .set({ status: "failed", error: "interrupted", finishedAt: now })
-        .where(and(eq(backupRuns.status, "running"), lte(backupRuns.startedAt, cutoff))));
+    async loadSettings() {
+      const { rows: [row] } = await query("select frequency, retention from backup_settings where id = 1");
+      return {
+        frequency: isFrequency(row?.frequency) ? row.frequency : "monthly",
+        retention: parseRetention(row?.retention ?? 12) ?? 12,
+      };
+    },
+    async loadFacts() {
+      const { rows: [row] } = await query(`select
+        max(finished_at) filter (where status = 'success') as last_success,
+        max(finished_at) filter (where status = 'failed' and trigger = 'schedule') as last_failure
+        from backup_runs where status in ('success', 'failed')`);
+      return {
+        lastSuccess: row?.last_success instanceof Date ? row.last_success : null,
+        lastScheduledFailure: row?.last_failure instanceof Date ? row.last_failure : null,
+      };
     },
     async hasFreshRunning(now, timeoutMs) {
-      const cutoff = new Date(now.getTime() - timeoutMs);
-      const rows = await withDeadline(db()
-        .select({ id: backupRuns.id })
-        .from(backupRuns)
-        .where(and(eq(backupRuns.status, "running"), gt(backupRuns.startedAt, cutoff)))
-        .limit(1));
+      const { rows } = await query("select id from backup_runs where status = 'running' and started_at > $1 limit 1",
+        [new Date(now.getTime() - timeoutMs)]);
       return rows.length > 0;
     },
     async serverVersionNum() {
-      const result = await withDeadline(pool().query<{ version: string }>("select current_setting('server_version_num') as version"));
+      const result = await query("select current_setting('server_version_num') as version");
       const version = Number(result.rows[0]?.version);
       if (!Number.isInteger(version)) throw new Error("Could not read the PostgreSQL server version.");
       return version;
     },
     async start(trigger: BackupTrigger, now: Date) {
-      const [row] = await withDeadline(db().insert(backupRuns).values({ status: "running", trigger, startedAt: now }).returning({ id: backupRuns.id }));
-      if (!row) throw new Error("Could not record the backup.");
+      const { rows: [row] } = await query("insert into backup_runs (status, trigger, started_at) values ('running', $1, $2) returning id",
+        [trigger, now]);
+      if (typeof row?.id !== "number") throw new BackupError("run-record-failed");
       return row.id;
     },
     async finish(id, patch) {
-      await withDeadline(db()
-        .update(backupRuns)
-        .set({
-          status: patch.status,
-          error: patch.error ?? null,
-          warning: patch.warning ?? null,
-          objectKey: patch.objectKey ?? null,
-          sizeBytes: patch.sizeBytes ?? null,
-          finishedAt: patch.finishedAt,
-        })
-        .where(eq(backupRuns.id, id)));
+      if (patch.status === "failed") {
+        await writeResult("update backup_runs set status = 'failed', error = $2, finished_at = $3 where id = $1 and status = 'running'",
+          [id, patch.error, patch.finishedAt]);
+      } else {
+        await writeResult("update backup_runs set warning = $2 where id = $1 and status = 'success'", [id, patch.warning]);
+      }
     },
   };
 }

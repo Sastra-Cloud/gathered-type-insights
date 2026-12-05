@@ -14,6 +14,7 @@ import { Upload } from "@aws-sdk/lib-storage";
 import type { StorageConfig } from "./logic";
 import { isProviderError } from "./logic";
 import type { BackupStorage } from "./run";
+import { BackupError } from "./reasons";
 
 const DEFAULT_PART_SIZE = 8 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -89,12 +90,11 @@ function requestSignal(parent: AbortSignal | undefined, timeoutMs: number): Abor
   return AbortSignal.any([parent, timeout]);
 }
 
-function safeUploadError(error: unknown, objectMayExist: boolean, uploadId?: string): Error {
-  const extras = { objectMayExist, ...(uploadId ? { uploadId } : {}) };
+function safeUploadError(error: unknown, objectMayExist: boolean, writeOutcomeUnknown: boolean, uploadId?: string): Error {
+  const extras = { objectMayExist, writeOutcomeUnknown, ...(uploadId ? { uploadId } : {}) };
   if (error instanceof BackupKeyTakenError || error instanceof ConditionalWriteUnsupportedError) return Object.assign(error, extras);
-  const message = isProviderError(error) ? "The storage service rejected the request." : error instanceof Error && error.message.trim() ? error.message : "Upload failed.";
-  const wrapped = error instanceof Error && !isProviderError(error) ? error : new Error(message);
-  if (isProviderError(error)) wrapped.message = message;
+  const wrapped = isProviderError(error) ? new BackupError("storage-rejected")
+    : error instanceof Error && error.message.trim() ? error : new BackupError("upload-failed");
   return Object.assign(wrapped, extras);
 }
 
@@ -116,6 +116,8 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
     endpoint: config.endpoint,
     credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
     forcePathStyle: true,
+    // Retrying an ambiguous write can hide a successful first attempt behind a 412.
+    maxAttempts: 1,
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
   });
@@ -127,14 +129,18 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
     );
 
   return {
-    async upload(key: string, body: Readable, signal: AbortSignal, uploadOptions?: { conditional?: boolean; runId?: number }): Promise<void> {
+    async upload(key: string, body: Readable, signal: AbortSignal, uploadOptions?: { conditional?: boolean; runId?: number; onUploadId?: (id: string) => void }): Promise<void> {
       const conditional = uploadOptions?.conditional !== false;
       const runId = uploadOptions?.runId;
       let uploadId: string | undefined;
       let objectMayExist = false;
+      let writeOutcomeUnknown = false;
       let putDispatched = false;
       let completeDispatched = false;
       const original = client.send.bind(client);
+      const stopRequests = new AbortController();
+      const uploadSignal = AbortSignal.any([signal, stopRequests.signal]);
+      const pending = new Set<Promise<unknown>>();
 
       const abortMultipart = async () => {
         if (!uploadId) return;
@@ -144,7 +150,7 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
           await Promise.race([
             original(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }), { abortSignal }),
             new Promise((_, reject) => {
-              timer = setTimeout(() => reject(Object.assign(new Error("The storage abort timed out."), { name: "TimeoutError" })), abortTimeoutMs);
+              timer = setTimeout(() => reject(Object.assign(new BackupError("storage-stalled"), { name: "TimeoutError" })), abortTimeoutMs);
             }),
           ]);
           if (!putDispatched && !completeDispatched) objectMayExist = false;
@@ -161,25 +167,34 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
         const putting = command instanceof PutObjectCommand;
         if (putting) putDispatched = true;
         if (completing) completeDispatched = true;
-        const abortSignal = requestSignal((sendOptions?.abortSignal as AbortSignal | undefined) ?? signal, requestTimeoutMs);
+        if (uploadSignal.aborted) throw new BackupError("upload-failed");
+        const abortSignal = requestSignal(uploadSignal, requestTimeoutMs);
+        const request = original(command, { ...sendOptions, abortSignal });
+        pending.add(request);
         try {
-          const result = await original(command, { ...sendOptions, abortSignal });
+          const result = await request;
           const createdId = (result as { UploadId?: string }).UploadId;
-          if (command instanceof CreateMultipartUploadCommand && createdId) uploadId = createdId;
+          if (command instanceof CreateMultipartUploadCommand && createdId) {
+            uploadId = createdId;
+            uploadOptions?.onUploadId?.(createdId);
+          }
           if (writing) objectMayExist = true;
           return result;
         } catch (error) {
-          if (conditional && isPrecondition(error)) {
+          if (conditional && (putting || completing) && isPrecondition(error) && !writeOutcomeUnknown) {
             objectMayExist = false;
             throw new BackupKeyTakenError();
           }
-          if (conditional && isConditionalUnsupported(error)) {
+          if (conditional && (putting || completing) && isConditionalUnsupported(error) && !writeOutcomeUnknown) {
             objectMayExist = false;
             throw new ConditionalWriteUnsupportedError();
           }
           // A PUT or completion that timed out, aborted, or never answered may still have been stored.
           if (writing && !isDefinitiveRejection(error)) objectMayExist = true;
+          if ((putting || completing) && !isDefinitiveRejection(error)) writeOutcomeUnknown = true;
           throw error;
+        } finally {
+          pending.delete(request);
         }
       }) as typeof client.send;
 
@@ -197,12 +212,13 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
         leavePartsOnError: false,
       });
       const abortUpload = () => {
+        stopRequests.abort();
         void upload.abort().catch(() => undefined);
       };
       try {
         if (signal.aborted) {
           abortUpload();
-          throw Object.assign(new Error("Upload aborted"), { objectMayExist });
+          throw Object.assign(new BackupError("upload-failed"), { objectMayExist });
         }
         signal.addEventListener("abort", abortUpload, { once: true });
         await upload.done();
@@ -210,9 +226,14 @@ export function createS3Storage(config: StorageConfig, options: S3StorageOptions
         // A dispatched PUT, part, or completion that was aborted or timed out may already be stored.
         // A precondition failure or a store that rejected the conditional header did not create one.
         const settledWrite = error instanceof BackupKeyTakenError || error instanceof ConditionalWriteUnsupportedError;
-        if (!settledWrite && (putDispatched || completeDispatched || uploadId) && !isDefinitiveRejection(error)) objectMayExist = true;
+        abortUpload();
+        await Promise.allSettled([...pending]);
+        if (!settledWrite && (putDispatched || completeDispatched) && !isDefinitiveRejection(error)) {
+          objectMayExist = true;
+          writeOutcomeUnknown = true;
+        }
         await abortMultipart();
-        throw safeUploadError(error, objectMayExist, uploadId);
+        throw safeUploadError(error, objectMayExist, writeOutcomeUnknown, uploadId);
       } finally {
         client.send = original as typeof client.send;
         signal.removeEventListener("abort", abortUpload);
