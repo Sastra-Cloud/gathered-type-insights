@@ -43,6 +43,8 @@ const nextConfig: NextConfig = {
   },
   // A self-contained server bundle, so the Docker image carries no node_modules.
   output: "standalone",
+  // The AWS SDK is loaded only on the server, when a backup runs.
+  serverExternalPackages: ["@aws-sdk/client-s3", "@aws-sdk/lib-storage"],
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

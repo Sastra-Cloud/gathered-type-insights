@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   date,
   doublePrecision,
   index,
@@ -170,6 +172,42 @@ export const rateLimit = pgTable("auth_rate_limit", {
   count: integer("count").notNull(),
   lastRequest: bigint("last_request", { mode: "number" }).notNull(),
 });
+
+/** One row. Admins edit it on the Account page. Defaults match a monthly backup that keeps a year. */
+export const backupSettings = pgTable(
+  "backup_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    frequency: text("frequency").notNull().default("monthly"),
+    retention: integer("retention").notNull().default(12),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("backup_settings_singleton", sql`${table.id} = 1`),
+    check("backup_settings_frequency", sql`${table.frequency} in ('off', 'daily', 'weekly', 'monthly')`),
+    check("backup_settings_retention", sql`${table.retention} between 1 and 365`),
+  ],
+);
+
+export const backupRuns = pgTable(
+  "backup_runs",
+  {
+    id: serial("id").primaryKey(),
+    status: text("status").notNull(),
+    trigger: text("trigger").notNull(),
+    objectKey: text("object_key"),
+    sizeBytes: bigint("size_bytes", { mode: "number" }),
+    error: text("error"),
+    warning: text("warning"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("backup_runs_started_idx").on(table.startedAt),
+    check("backup_runs_status", sql`${table.status} in ('running', 'success', 'failed')`),
+    check("backup_runs_trigger", sql`${table.trigger} in ('schedule', 'manual')`),
+  ],
+);
 
 /** Applies equally to existing accounts and unknown sign-in addresses. */
 export const signInFailures = pgTable("sign_in_failures", {

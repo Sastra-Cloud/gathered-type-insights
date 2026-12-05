@@ -6,4 +6,10 @@ export async function register() {
   await ensureAdmin();
   const { startSchedule } = await import("./collect/schedule");
   startSchedule();
+  try {
+    const { startBackupSchedule } = await import("./backup/schedule");
+    startBackupSchedule();
+  } catch (error) {
+    console.error("[backup] the schedule did not start", error instanceof Error ? error.message : "unknown error");
+  }
 }
