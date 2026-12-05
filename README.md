@@ -6,7 +6,7 @@ A self-hosted dashboard for Christian translation and publishing ministries. Tra
 
 ## Set up with an AI coding agent
 
-Clone `https://github.com/Sastra-Cloud/gathered-type-insights.git` and open the checkout in your coding agent and paste this prompt.
+Clone `https://github.com/Gathered-Type/gathered-type-insights.git` and open the checkout in your coding agent and paste this prompt.
 
 > Set up Insights locally for our ministry. Read AGENTS.md and follow the local instructions below. Ask for our display name and first administrator email. Use an unused local database and a loopback web port. Generate a fresh authentication secret locally and let me enter my administrator password privately. Leave the collectors off and the dashboard empty. Verify database health, the sign-in page and the login redirect for a protected page. Give me the URL, the file containing local settings, the checks you ran, and the command to stop the services. Keep secrets out of chat and Git.
 
