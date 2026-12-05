@@ -15,9 +15,13 @@ ARG INSIGHTS_UI_LOCALE=en
 RUN INSIGHTS_UI_LOCALE="$INSIGHTS_UI_LOCALE" pnpm build
 
 FROM node:24-alpine AS run
+# pg_dump must be the same major as the server, or newer. Alpine 3.25 (node:24-alpine)
+# packages postgresql19-client, which matches the postgres:19-alpine server.
+ARG PG_CLIENT_VERSION=19
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
-RUN addgroup -S app && adduser -S app -G app
+RUN apk add --no-cache "postgresql${PG_CLIENT_VERSION}-client" \
+ && addgroup -S app && adduser -S app -G app
 COPY --from=build --chown=app:app /app/.next/standalone ./
 COPY --from=build --chown=app:app /app/.next/static ./.next/static
 COPY --from=build --chown=app:app /app/public ./public

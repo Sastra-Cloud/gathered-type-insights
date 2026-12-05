@@ -43,6 +43,13 @@
       "when": 1795280871756,
       "tag": "0005_brown_vermin",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796489468151,
+      "tag": "0006_database_backups",
+      "breakpoints": true
     }
   ]
 }

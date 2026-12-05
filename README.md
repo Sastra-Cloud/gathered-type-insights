@@ -173,11 +173,108 @@ curl -X POST -H "Authorization: Bearer $COLLECT_TOKEN" "https://your-domain/api/
 ```
 
 Back up the `insights-db` volume. Cloudflare and app history exist nowhere else once those sources
-age their own data out.
+age their own data out. For a dump you can restore on another machine, see [Database backups](#database-backups).
+
+## Database backups
+
+The app can dump its own Postgres database and upload the dump to a private S3-compatible
+bucket (Cloudflare R2 works). The dump runs inside the app, so it does not depend on the host.
+An admin chooses the schedule on the Account page. The default is monthly, keeping 12 copies.
+Choose off, daily, weekly or monthly, and how many copies to keep (1 to 365).
+
+The web process checks about once an hour, starting about 30 seconds after the process boots,
+whether a backup is due. That check is separate from daily collection, and it still runs when
+`COLLECT_SCHEDULE` is off. With no successful backup yet, the first one is due immediately.
+After a failed scheduled backup, the next scheduled attempt waits at least 6 hours.
+**Back up now** does not wait. Only one backup runs at a time. If storage is not configured,
+scheduled runs do nothing and **Back up now** stays off.
+
+### Bucket and token
+
+Use a private bucket that is not the bucket you serve files from. Create an access key that can
+read, write and delete objects in that bucket only.
+
+On Cloudflare R2, a bucket lock rule can stop a compromised app from deleting its own backups.
+The app deletes older copies after a successful backup. If the lock refuses a delete, the backup
+still counts as successful and the Account page shows a warning.
+
+Set these on the app. Leave them blank to keep backups off.
+
+| Variable | Purpose |
+| --- | --- |
+| `BACKUP_S3_ENDPOINT` | S3 API endpoint, such as `https://<account>.r2.cloudflarestorage.com` |
+| `BACKUP_S3_BUCKET` | Private bucket name |
+| `BACKUP_S3_ACCESS_KEY_ID` | Access key id for that bucket |
+| `BACKUP_S3_SECRET_ACCESS_KEY` | Secret for that key |
+| `BACKUP_S3_REGION` | Optional. Defaults to `auto` |
+| `BACKUP_S3_PREFIX` | Optional key prefix. Defaults to `gathered-type-insights` |
+
+Give each installation its own bucket, or its own `BACKUP_S3_PREFIX` when installations share a
+bucket. After a successful backup, retention lists objects under that prefix and deletes only
+names that match this database (`<prefix>/<database-name>-<YYYYMMDD>T<HHMMSS>Z.dump`). It does
+not look at the history table, and it does not delete another database's files. A shared prefix
+without a distinct database name would let one installation delete another's backups.
+The name must contain only ASCII letters, numbers, underscores, or hyphens. Backups fail
+before uploading if the database name uses other characters.
+
+The image installs a PostgreSQL client of major version `PG_CLIENT_VERSION` (default `19`, the
+same major as `postgres:19-alpine`). `compose.yaml` passes that build arg. Rebuild the image
+after changing it. `pg_dump` must be the same major version as the server, or newer. The Account page
+shows a clear error when it is not.
+
+Sign in as an admin, open **Account**, and press **Back up now**. The page shows the time and
+size of the last success, the last failure, when the next backup is due, and the last 10 runs.
+There is no download or restore button.
+
+### Restore
+
+Restore is manual. The file is a custom-format dump named
+`<prefix>/<database>-<YYYYMMDD>T<HHMMSS>Z.dump`. Use `pg_restore` from a PostgreSQL client of the
+same major version as the server, or newer. The app image includes it, and so does
+`postgres:19-alpine`. Do not pass the file to `psql`.
+
+Practice on a new empty database before you replace the one the app is using.
+
+1. Download the object from the private bucket.
+2. Stop the app so nothing writes during the restore.
+3. Create an empty database, restore into it, and check the data before you point the app at it.
+
+Put the database password in `PGPASSWORD` so it is not part of the command text. `read -rs` keeps
+the password out of shell history. Change the host, port, user and file name to match yours.
+`--exit-on-error` stops the restore on the first error instead of continuing.
+
+```bash
+read -rs PGPASSWORD
+export PGPASSWORD
+pg_restore --exit-on-error --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights_restore ./insights-20261205T030000Z.dump
+unset PGPASSWORD
+```
+
+If the machine has Docker but not the client tools, the official image can run `pg_restore`.
+`host.docker.internal` reaches a database published on the host. The container inherits
+`PGPASSWORD` from the shell. Set it with `read -rs`, as above, and do not type the password into
+the `docker run` command.
+
+```bash
+docker run --rm --env PGPASSWORD --env PGHOST=host.docker.internal --env PGPORT=5432 --env PGUSER=insights \
+  -v "$PWD:/dump" postgres:19-alpine \
+  pg_restore --exit-on-error --no-owner --no-privileges --dbname insights_restore /dump/insights-20261205T030000Z.dump
+```
+
+To replace the live database, stop the app first and take a volume snapshot or another dump.
+`--clean --if-exists` drops objects that are already there, which deletes the current data.
+Start the app again after the restore finishes.
+
+```bash
+read -rs PGPASSWORD
+export PGPASSWORD
+pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges --host 127.0.0.1 --port 5432 --username insights --dbname insights ./insights-20261205T030000Z.dump
+unset PGPASSWORD
+```
 
 ## Access and backups
 
-Only invited accounts can sign in. Use HTTPS in production, a unique `AUTH_SECRET`, and read-only credentials for each source. Configure the trusted IP header for your actual reverse proxy. Back up PostgreSQL and test restoring it before relying on historical reports.
+Only invited accounts can sign in. Use HTTPS in production, a unique `AUTH_SECRET`, and read-only credentials for each source. Configure the trusted IP header for your actual reverse proxy. Back up PostgreSQL and test restoring it before relying on historical reports. The steps are in [Database backups](#database-backups).
 
 ## Reading the numbers
 

@@ -10,6 +10,7 @@ import { auth } from "@/lib/auth";
 import { requireUser } from "@/lib/guard";
 import { resolveKit, themes } from "@/themes";
 import { DashboardSkeleton } from "@/themes/dashboard-skeleton";
+import { BackupSettings } from "./backup-settings";
 import { RemovePersonButton } from "./forms";
 import { ThemePicker } from "./theme-picker";
 
@@ -79,6 +80,7 @@ async function Account() {
             <Section title={msg("Add a person")}>
               <Link href="/account/add-person" prefetch={false} className={buttonVariants({ variant: "outline", size: "lg", className: "mt-3" })}>{msg("Add a person")}</Link>
             </Section>
+            <BackupSettings />
           </>
         ) : null}
       </div>

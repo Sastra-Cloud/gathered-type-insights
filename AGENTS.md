@@ -32,3 +32,27 @@ pages read only from the database. The README explains setup, sources and deploy
 - Every collector change needs a test with a fake `fetch` in the collector or security tests.
 - Schema changes go through `pnpm db:generate`; commit the generated migration.
 - Run `pnpm typecheck && pnpm lint && pnpm test` before committing.
+
+## Database backups
+
+The app dumps its own Postgres database and uploads it to a private S3-compatible bucket.
+Code lives in `src/backup/`. Admins change the schedule and retention on the Account page
+(`src/app/(dashboard)/account/backup-actions.ts`). An hourly check in the web process
+(`startBackupSchedule`, started from `src/instrumentation.ts`) runs a backup when one is due.
+The runtime image installs `pg_dump` from Alpine's `postgresql$PG_CLIENT_VERSION-client`
+package (default 19).
+
+Environment variables: `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`,
+`BACKUP_S3_SECRET_ACCESS_KEY`, and optional `BACKUP_S3_REGION` (default `auto`) and
+`BACKUP_S3_PREFIX` (default `gathered-type-insights`).
+
+Do not break these invariants:
+
+- Backups go only to `BACKUP_S3_BUCKET`. Never fall back to a media or uploads bucket.
+- Never log or return the storage credentials, the database password, or a connection string
+  that contains one.
+- Without all four required variables the feature is inert: the app still builds, starts and
+  passes tests.
+- Schema changes stay additive, in `drizzle/`, and must not touch existing tables.
+- A backup failure must not take down the app, its health check or collection.
+- Retention deletes only object names that match this database's backup keys under its prefix (`<prefix>/<database-name>-<stamp>.dump`). It does not use the history table and it does not delete another database's files. Each installation needs its own bucket or its own `BACKUP_S3_PREFIX`.
